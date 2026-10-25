@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Daily Driver</title>
+    <meta name="description" content="Keyboard-first daily dashboard for GitHub and LeetCode." />
+    <link rel="stylesheet" href="/assets/styles.css" />
+    <script type="module" src="/assets/app.js"></script>
+  </head>
+  <body>
+    <div class="bg-orb bg-orb-a"></div>
+    <div class="bg-orb bg-orb-b"></div>
+
+    <main class="shell" id="shell" tabindex="-1">
+      <header class="topbar">
+        <div>
+          <p class="eyebrow">Daily Driver</p>
+          <h1>One screen for the day.</h1>
+        </div>
+        <div class="topbar-actions">
+          <button class="ghost" data-action="refresh">Refresh</button>
+          <button class="ghost" data-action="palette">Command</button>
+        </div>
+      </header>
+
+      <section class="hero card" aria-labelledby="clock-label">
+        <div>
+          <p class="eyebrow" id="clock-label">Local time</p>
+          <div class="clock" id="clock">--:--:--</div>
+          <p class="subtle" id="date-line">Loading dashboard data…</p>
+        </div>
+        <div class="status-strip">
+          <div class="status-pill" id="github-pill">GitHub status</div>
+          <div class="status-pill" id="leetcode-pill">LeetCode status</div>
+        </div>
+      </section>
+
+      <section class="grid two-up" aria-label="Daily activity cards">
+        <article class="card focusable" id="github-card" tabindex="0">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">GitHub</p>
+              <h2 id="github-name">Waiting for data</h2>
+            </div>
+            <a id="github-link" href="#" rel="noreferrer">Profile</a>
+          </div>
+          <p class="headline" id="github-headline"></p>
+          <div class="metrics" id="github-stats"></div>
+          <div class="graph-wrap">
+            <div class="graph" id="github-graph" aria-label="GitHub contribution graph"></div>
+          </div>
+        </article>
+
+        <article class="card focusable" id="leetcode-card" tabindex="0">
+          <div class="card-head">
+            <div>
+              <p class="eyebrow">LeetCode</p>
+              <h2 id="leetcode-name">Waiting for data</h2>
+            </div>
+            <a id="leetcode-link" href="#" rel="noreferrer">Profile</a>
+          </div>
+          <p class="headline" id="leetcode-headline"></p>
+          <div class="metrics" id="leetcode-stats"></div>
+          <div class="graph-wrap">
+            <div class="graph" id="leetcode-graph" aria-label="LeetCode activity graph"></div>
+          </div>
+        </article>
+      </section>
+
+      <section class="card shortcuts" aria-label="Keyboard shortcuts">
+        <div class="card-head">
+          <div>
+            <p class="eyebrow">Keyboard first</p>
+            <h2>Shortcuts</h2>
+          </div>
+          <span class="muted" id="source-badge">demo</span>
+        </div>
+        <div class="shortcut-list" id="shortcut-list"></div>
+      </section>
+    </main>
+
+    <div class="overlay hidden" id="palette-overlay" aria-hidden="true">
+      <div class="palette card" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+        <div class="card-head">
+          <div>
+            <p class="eyebrow">Command palette</p>
+            <h2 id="palette-title">Quick actions</h2>
+          </div>
+          <button class="ghost" data-action="close-palette">Close</button>
+        </div>
+        <input id="palette-input" type="text" autocomplete="off" placeholder="Type to filter commands…" />
+        <div class="palette-list" id="palette-list"></div>
+      </div>
+    </div>
+  </body>
+</html>
