@@ -4,8 +4,20 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Daily Driver</title>
-    <meta name="description" content="Keyboard-first daily dashboard for GitHub and LeetCode." />
+    <meta
+      name="description"
+      content="Keyboard-first daily dashboard for GitHub and LeetCode."
+    />
     <link rel="stylesheet" href="/assets/styles.css" />
+    <style id="auth-hide">
+      html {
+        visibility: hidden;
+      }
+    </style>
+    <script
+      type="module"
+      src="https://tghimanshu.github.io/auth/auth.js"
+    ></script>
     <script type="module" src="/assets/app.js"></script>
   </head>
   <body>
@@ -48,7 +60,11 @@
           <p class="headline" id="github-headline"></p>
           <div class="metrics" id="github-stats"></div>
           <div class="graph-wrap">
-            <div class="graph" id="github-graph" aria-label="GitHub contribution graph"></div>
+            <div
+              class="graph"
+              id="github-graph"
+              aria-label="GitHub contribution graph"
+            ></div>
           </div>
         </article>
 
@@ -63,7 +79,11 @@
           <p class="headline" id="leetcode-headline"></p>
           <div class="metrics" id="leetcode-stats"></div>
           <div class="graph-wrap">
-            <div class="graph" id="leetcode-graph" aria-label="LeetCode activity graph"></div>
+            <div
+              class="graph"
+              id="leetcode-graph"
+              aria-label="LeetCode activity graph"
+            ></div>
           </div>
         </article>
       </section>
@@ -81,7 +101,12 @@
     </main>
 
     <div class="overlay hidden" id="palette-overlay" aria-hidden="true">
-      <div class="palette card" role="dialog" aria-modal="true" aria-labelledby="palette-title">
+      <div
+        class="palette card"
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="palette-title"
+      >
         <div class="card-head">
           <div>
             <p class="eyebrow">Command palette</p>
@@ -89,7 +114,12 @@
           </div>
           <button class="ghost" data-action="close-palette">Close</button>
         </div>
-        <input id="palette-input" type="text" autocomplete="off" placeholder="Type to filter commands…" />
+        <input
+          id="palette-input"
+          type="text"
+          autocomplete="off"
+          placeholder="Type to filter commands…"
+        />
         <div class="palette-list" id="palette-list"></div>
       </div>
     </div>
