@@ -1,0 +1,51 @@
+{
+  "profiles": [
+    {
+      "id": "himanshu",
+      "name": "Himanshu",
+      "emoji": "🚀",
+      "color": "#2a78d6",
+      "password_hash": "make hash-password, then paste the output here",
+      "env": {
+        "NOTES_DIR": "/data/notes",
+        "NOTES_REPO": "$NOTES_REPO",
+        "NOTES_GIT_NAME": "Himanshu Gohil",
+        "NOTES_GIT_EMAIL": "your-github-email@example.com",
+        "GITHUB_TOKEN": "$GITHUB_TOKEN",
+        "GITHUB_USERNAME": "tghimanshu",
+        "LEETCODE_USERNAME": "$LEETCODE_USERNAME",
+        "LEETCODE_SESSION": "$LEETCODE_SESSION",
+        "NOTES_GIT_SYNC": "1"
+      }
+    },
+    {
+      "id": "sister",
+      "name": "Sister",
+      "emoji": "🌸",
+      "color": "#be185d",
+      "password_hash": "make hash-password, then paste the output here",
+      "env": {
+        "NOTES_DIR": "/data/notes-sister",
+        "NOTES_REPO": "$SISTER_NOTES_REPO",
+        "NOTES_GIT_NAME": "Her Name",
+        "NOTES_GIT_EMAIL": "her-github-email@example.com",
+        "GITHUB_USERNAME": "her-github-username",
+        "NOTES_GIT_SYNC": "1"
+      }
+    },
+    {
+      "id": "bestie",
+      "name": "Bestie",
+      "emoji": "🦋",
+      "color": "#0f766e",
+      "password_hash": "make hash-password, then paste the output here",
+      "env": {
+        "NOTES_DIR": "/data/notes-bestie",
+        "NOTES_REPO": "$BESTIE_NOTES_REPO",
+        "NOTES_GIT_NAME": "Their Name",
+        "NOTES_GIT_EMAIL": "their-github-email@example.com",
+        "NOTES_GIT_SYNC": "1"
+      }
+    }
+  ]
+}

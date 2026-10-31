@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Daily Driver</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%232a78d6'/%3E%3Cpath d='M9 17l4 4 10-10' stroke='white' stroke-width='3' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E" />
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}" />
+    <script>
+      // Before first paint, so a light-theme choice never flashes dark and a
+      // collapsed sidebar never flashes open.
+      try {
+        const theme = localStorage.getItem('dd-theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+        if (localStorage.getItem('dd-sidebar') === 'collapsed') document.documentElement.dataset.sidebar = 'collapsed';
+      } catch (error) { /* storage blocked: follow the OS */ }
+    </script>
+  </head>
+  <body>
+    <div class="app" id="app">
+      <aside class="sidebar" id="sidebar" aria-label="Main">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">
+            <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+          </span>
+          <span class="brand-name">Daily Driver</span>
+          <button class="icon-btn sidebar-toggle" id="sidebar-toggle" type="button" aria-label="Collapse sidebar" aria-controls="sidebar" aria-expanded="true">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3" /><path d="M9 4v16M15 10l-2 2 2 2" /></svg>
+          </button>
+        </div>
+
+        <button class="search-trigger" id="open-palette" type="button" data-tip="Search or jump">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+          <span>Search or jump…</span>
+          <kbd id="palette-kbd">⌘K</kbd>
+        </button>
+
+        <nav class="nav" id="nav"></nav>
+
+        <div class="sidebar-bottom">
+          <div class="focus-chip" id="focus-chip" data-tip="Focus timer" hidden>
+            <span class="focus-chip-dot"></span>
+            <span id="focus-chip-label">Focus</span>
+            <span class="focus-chip-time" id="focus-chip-time">25:00</span>
+          </div>
+
+          <button class="profile-btn" id="profile-btn" type="button" aria-haspopup="menu" data-tip="{{ profile.name }}">
+            <span class="persona" style="--avatar: {{ profile.color }}" aria-hidden="true">{{ profile.emoji or profile.initial }}</span>
+            <span class="profile-meta">
+              <span class="profile-name">{{ profile.name }}</span>
+              <span class="profile-sub" id="profile-sub">{% if profiles|length > 1 %}Switch profile{% else %}Account{% endif %}</span>
+            </span>
+            <svg class="icon chev" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 9l4-4 4 4M8 15l4 4 4-4" /></svg>
+          </button>
+
+          <div class="sidebar-foot">
+            <div class="sync" id="sync-status" title="Notes vault">
+              <span class="sync-dot"></span>
+              <span class="sync-text">Notes</span>
+            </div>
+            <div class="foot-actions">
+              <button class="icon-btn" id="theme-toggle" type="button" aria-label="Toggle theme" title="Toggle theme (T)">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" /></svg>
+              </button>
+              <button class="icon-btn" id="help-toggle" type="button" aria-label="Keyboard shortcuts" title="Keyboard shortcuts (?)">
+                <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2.5" y="6" width="19" height="12" rx="2" /><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M7 14h10" /></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </aside>
+
+      <div class="scrim" id="scrim" hidden></div>
+
+      <div class="main-wrap">
+        <header class="mobile-bar">
+          <button class="icon-btn" id="menu-toggle" type="button" aria-label="Open menu">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16" /></svg>
+          </button>
+          <span class="mobile-title" id="mobile-title">Today</span>
+          <button class="icon-btn" id="mobile-search" type="button" aria-label="Search">
+            <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+          </button>
+        </header>
+        <div class="vault-banner" id="vault-banner" hidden>
+          <span class="vault-banner-text" id="vault-banner-text"></span>
+          <button class="btn small primary" id="vault-banner-action" type="button">Create starter notes</button>
+        </div>
+        <main class="view" id="view" tabindex="-1"></main>
+      </div>
+    </div>
+
+    <dialog class="palette" id="palette" aria-label="Command palette">
+      <div class="palette-input-row">
+        <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7" /><path d="M20 20l-3.5-3.5" /></svg>
+        <input id="palette-input" type="text" autocomplete="off" spellcheck="false"
+               placeholder="Jump to a page, search notes, or type > to add a task" />
+      </div>
+      <div class="palette-list" id="palette-list" role="listbox"></div>
+      <div class="palette-foot">
+        <span><kbd>↑</kbd><kbd>↓</kbd> move</span>
+        <span><kbd>↵</kbd> open</span>
+        <span><kbd>&gt;</kbd> add task</span>
+        <span><kbd>+</kbd> capture to inbox</span>
+        <span><kbd>esc</kbd> close</span>
+      </div>
+    </dialog>
+
+    <dialog class="modal" id="help" aria-labelledby="help-title">
+      <div class="modal-head">
+        <h2 id="help-title">Keyboard shortcuts</h2>
+        <button class="icon-btn" type="button" data-close aria-label="Close">
+          <svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" /></svg>
+        </button>
+      </div>
+      <div class="shortcut-grid" id="shortcut-grid"></div>
+    </dialog>
+
+    <div class="toasts" id="toasts" aria-live="polite"></div>
+
+    <noscript>
+      <p class="noscript">This dashboard needs JavaScript. The API is still available at <a href="/api/dashboard">/api/dashboard</a>.</p>
+    </noscript>
+
+    <script>
+      window.POMODORO_CSRF = {{ csrf | tojson }};
+      window.DD_PROFILE = {{ profile | tojson }};
+      window.DD_PROFILES = {{ profiles | tojson }};
+    </script>
+    <script src="{{ url_for('static', filename='vendor/marked.min.js') }}"></script>
+    <script src="{{ url_for('static', filename='vendor/purify.min.js') }}"></script>
+    <script type="module" src="{{ url_for('static', filename='js/app.js') }}"></script>
+  </body>
+</html>

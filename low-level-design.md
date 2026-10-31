@@ -5,7 +5,9 @@ This document outlines the low-level design of the My Daily Driver Dashboard pro
 Flow of the application:
 1. User opens the dashboard in a web browser or as a PWA.
     - Only one instance of the dashboard is allowed to run at a time
-    - The dashboard can have only one User logged in at a time
+    - Several people can share one dashboard through profiles (see profiles.py
+      and the README): each browser is signed in as one profile, and each
+      profile has its own vault, git remote and accounts
     - We can use a singleton pattern to ensure that only one instance of the dashboard is running at any given time.
 2. The dashboard loads the user's data from the backend server.
     - The backend server is responsible for fetching data from various integrations (e.g., GitHub, LeetCode, Google Calendar, Hacker News) and aggregating it into a single response.

@@ -49,3 +49,8 @@ __pycache__/
 .venv/
 venv/
 *.egg-info/
+
+# Deploy keys for notes sync
+/secrets/
+# Everyone's passwords and tokens; profiles.example.json is the template.
+/profiles.json

@@ -12,6 +12,8 @@ from flask import session as flask_session
 # authenticated calls, so the result of a test run depends on what is in their
 # .env and on having a network connection.
 os.environ['DAILY_DRIVER_SKIP_DOTENV'] = '1'
+# A profiles file in the developer's environment would change who is signed in.
+os.environ['PROFILES_FILE'] = ''
 
 import app as app_module
 from app import app

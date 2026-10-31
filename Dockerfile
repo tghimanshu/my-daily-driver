@@ -8,22 +8,36 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
+# git and ssh for syncing the notes vault with its remote.
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git openssh-client \
+    && rm -rf /var/lib/apt/lists/*
+
 # Dependencies in their own layer, so editing the app does not reinstall them.
 COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 
 # This process holds GitHub and LeetCode tokens, so it does not run as root.
-# Nothing here is written to disk: state lives in memory for the process.
-RUN useradd --create-home --uid 10001 appuser
+# Tokens and the timer live in memory; the only thing on disk is the notes
+# vault under /data, which the compose files mount as a volume. Creating it
+# here owned by appuser is what makes a fresh named volume writable.
+RUN useradd --create-home --uid 10001 appuser \
+    && mkdir -p /data \
+    && chown appuser:appuser /data
 COPY --chown=appuser:appuser \
     app.py \
     integration.py \
     github_integration.py \
     leetcode_integration.py \
     pomodoro.py \
+    profiles.py \
     sites_integration.py \
+    vault.py \
     ./
+COPY --chown=appuser:appuser templates ./templates
+COPY --chown=appuser:appuser static ./static
 USER appuser
+VOLUME /data
 
 EXPOSE 5000
 

@@ -14,8 +14,12 @@ __pycache__
 
 # Not needed at run time.
 test_dashboard.py
+test_vault.py
+test_profiles.py
+profiles.json
 Dockerfile
 docker-compose*.yml
 README.md
 low-level-design.md
 .DS_Store
+secrets

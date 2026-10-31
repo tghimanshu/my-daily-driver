@@ -4,16 +4,19 @@ import secrets
 import sys
 import threading
 import time
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 from urllib.parse import urlencode, urlparse
 
 import requests
-from flask import Flask, jsonify, redirect, render_template_string, request, session, url_for
+from flask import Flask, has_request_context, jsonify, redirect, render_template, render_template_string, request, session, url_for
 
 from github_integration import GitHubIntegration
 from leetcode_integration import LeetCodeIntegration
 from pomodoro import Pomodoro, clean_settings, settings_from_env
+from profiles import DEFAULT_ID, ProfileError, hash_password, legacy_profile, load_profiles
 from sites_integration import SiteStatus
+from vault import Vault, VaultError, parse_day
 
 WEAK_SECRET_KEYS = {"change_me", "my-daily-driver-dev-secret", "secret", ""}
 MIN_SECRET_KEY_LENGTH = 32
@@ -94,6 +97,7 @@ app.config.update(
     SESSION_COOKIE_HTTPONLY=True,
     SESSION_COOKIE_SAMESITE="Lax",
     SESSION_COOKIE_NAME="my_daily_driver",
+    PERMANENT_SESSION_LIFETIME=timedelta(days=30),
 )
 
 if _secret_key_warning:
@@ -114,8 +118,9 @@ INTEGRATION_ERRORS = (ValueError, RuntimeError, requests.RequestException)
 _INTEGRATIONS = {}
 MAX_INTEGRATION_INSTANCES = 8
 
-# Why the most recent authenticate() call failed, per provider, so the dashboard
-# can say what went wrong instead of just reporting "not connected".
+# Why the most recent authenticate() call failed, per profile and provider, so
+# the dashboard can say what went wrong instead of just reporting "not
+# connected", and nobody sees the error for someone else's token.
 _LAST_ERROR = {}
 
 # Access tokens are held here rather than in the session cookie, which is signed
@@ -142,1679 +147,6 @@ SITE_CACHE_TTL_SECONDS = 60
 _POMODORO_STORE = {}
 _POMODORO_LOCK = threading.Lock()
 MAX_POMODORO_SESSIONS = 32
-
-HTML_TEMPLATE = r"""
-<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <meta name="color-scheme" content="dark" />
-    <title>Daily Driver</title>
-    <style>
-      :root {
-        --bg: #070b16;
-        --bg-glow-1: rgba(56, 189, 248, 0.16);
-        --bg-glow-2: rgba(167, 139, 250, 0.14);
-        --panel: rgba(16, 24, 43, 0.72);
-        --panel-solid: #101a2e;
-        --border: rgba(148, 163, 184, 0.16);
-        --border-strong: rgba(148, 163, 184, 0.3);
-        --text: #eaf1fb;
-        --muted: #97a6bf;
-        --faint: #6b7c96;
-        --good: #34d399;
-        --warn: #fbbf24;
-        --bad: #fb7185;
-        --info: #38bdf8;
-        --github: #a78bfa;
-        --leetcode: #fbbf24;
-        --pomodoro: #fb7185;
-        --radius: 20px;
-        --shadow: 0 22px 48px rgba(3, 7, 18, 0.55);
-        --mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace;
-      }
-
-      * { box-sizing: border-box; }
-
-      html, body { height: 100%; }
-
-      body {
-        margin: 0;
-        background:
-          radial-gradient(1100px 620px at 12% -10%, var(--bg-glow-1), transparent 60%),
-          radial-gradient(900px 520px at 92% 4%, var(--bg-glow-2), transparent 62%),
-          var(--bg);
-        background-attachment: fixed;
-        color: var(--text);
-        font-family: Inter, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-        font-size: 16px;
-        line-height: 1.5;
-        -webkit-font-smoothing: antialiased;
-      }
-
-      .shell { max-width: 1180px; margin: 0 auto; padding: 34px 22px 40px; }
-
-      /* ---------- header ---------- */
-
-      .topbar {
-        display: flex;
-        align-items: flex-end;
-        justify-content: space-between;
-        gap: 26px;
-        flex-wrap: wrap;
-      }
-
-      .eyebrow {
-        margin: 0;
-        font-size: 0.74rem;
-        font-weight: 600;
-        letter-spacing: 0.16em;
-        text-transform: uppercase;
-        color: var(--faint);
-      }
-
-      h1 {
-        margin: 6px 0 0;
-        font-size: clamp(1.7rem, 3.4vw, 2.5rem);
-        font-weight: 700;
-        letter-spacing: -0.035em;
-        line-height: 1.12;
-      }
-
-      .sub { margin: 10px 0 0; color: var(--muted); max-width: 46ch; }
-
-      .clock { text-align: right; margin-left: auto; }
-
-      .clock .time {
-        margin: 0;
-        font-size: clamp(2.4rem, 6vw, 3.4rem);
-        font-weight: 700;
-        letter-spacing: -0.05em;
-        font-variant-numeric: tabular-nums;
-        line-height: 1;
-      }
-
-      .clock .time .secs {
-        font-size: 0.4em;
-        font-weight: 600;
-        color: var(--faint);
-        margin-left: 4px;
-        letter-spacing: 0;
-      }
-
-      .clock .date {
-        margin: 8px 0 0;
-        color: var(--muted);
-        font-size: 0.88rem;
-        letter-spacing: 0.01em;
-      }
-
-      /* ---------- pulse row ---------- */
-
-      .pulse {
-        display: grid;
-        grid-template-columns: repeat(5, minmax(0, 1fr));
-        gap: 14px;
-        margin-top: 30px;
-      }
-
-      .pulse-item {
-        position: relative;
-        overflow: hidden;
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        padding: 17px 18px;
-        box-shadow: var(--shadow);
-        backdrop-filter: blur(14px);
-      }
-
-      .pulse-item::after {
-        content: "";
-        position: absolute;
-        inset: 0 auto 0 0;
-        width: 3px;
-        background: var(--accent, var(--muted));
-        opacity: 0.85;
-      }
-
-      .pulse-item .label {
-        margin: 0;
-        font-size: 0.73rem;
-        font-weight: 600;
-        letter-spacing: 0.12em;
-        text-transform: uppercase;
-        color: var(--faint);
-      }
-
-      .pulse-item .value {
-        margin: 6px 0 0;
-        font-size: 2.35rem;
-        font-weight: 700;
-        letter-spacing: -0.05em;
-        font-variant-numeric: tabular-nums;
-        line-height: 1;
-      }
-
-      .pulse-item .value .unit { font-size: 0.42em; font-weight: 600; color: var(--muted); margin-left: 5px; letter-spacing: 0; }
-
-      .pulse-item .note { margin: 7px 0 0; font-size: 0.82rem; color: var(--muted); }
-
-      /* ---------- provider grid ---------- */
-
-      .grid {
-        display: grid;
-        grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-        gap: 18px;
-        margin-top: 18px;
-      }
-
-      .card {
-        display: flex;
-        flex-direction: column;
-        min-width: 0;
-        background: var(--panel);
-        border: 1px solid var(--border);
-        border-radius: var(--radius);
-        padding: 22px;
-        box-shadow: var(--shadow);
-        backdrop-filter: blur(14px);
-      }
-
-      .card-head { display: flex; align-items: center; gap: 13px; }
-
-      .avatar {
-        width: 46px;
-        height: 46px;
-        flex: none;
-        border-radius: 14px;
-        background: linear-gradient(140deg, var(--accent), rgba(255, 255, 255, 0.06));
-        color: #0b1020;
-        display: grid;
-        place-items: center;
-        font-weight: 700;
-        font-size: 1.05rem;
-        overflow: hidden;
-      }
-
-      .avatar img { width: 100%; height: 100%; object-fit: cover; }
-
-      .card-head .who { min-width: 0; flex: 1 1 auto; }
-
-      .card-head .who .handle {
-        margin: 0;
-        font-weight: 650;
-        font-size: 1.02rem;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      .card-head .who .brand {
-        margin: 1px 0 0;
-        font-size: 0.73rem;
-        font-weight: 600;
-        letter-spacing: 0.12em;
-        text-transform: uppercase;
-        color: var(--accent);
-      }
-
-      .head-actions { margin-left: auto; display: flex; gap: 8px; flex: 0 0 auto; }
-
-      .btn {
-        display: inline-flex;
-        align-items: center;
-        gap: 6px;
-        padding: 7px 12px;
-        border-radius: 999px;
-        border: 1px solid var(--border-strong);
-        background: rgba(148, 163, 184, 0.08);
-        color: var(--text);
-        font-size: 0.8rem;
-        font-weight: 600;
-        text-decoration: none;
-        white-space: nowrap;
-        cursor: pointer;
-        transition: background 0.15s ease, border-color 0.15s ease, transform 0.15s ease;
-      }
-
-      .btn:hover { background: rgba(148, 163, 184, 0.18); transform: translateY(-1px); }
-      .btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-      .btn.ghost { background: transparent; }
-
-      .stats {
-        display: grid;
-        grid-template-columns: repeat(3, minmax(0, 1fr));
-        gap: 12px;
-        margin-top: 20px;
-      }
-
-      .stat {
-        min-width: 0;
-        background: rgba(8, 14, 28, 0.5);
-        border: 1px solid var(--border);
-        border-radius: 14px;
-        padding: 12px 13px;
-      }
-
-      .stat .k {
-        margin: 0;
-        font-size: 0.68rem;
-        font-weight: 600;
-        letter-spacing: 0.1em;
-        text-transform: uppercase;
-        color: var(--faint);
-      }
-
-      .stat .v {
-        margin: 5px 0 0;
-        font-size: 1.45rem;
-        font-weight: 700;
-        letter-spacing: -0.035em;
-        font-variant-numeric: tabular-nums;
-        line-height: 1.1;
-      }
-
-      .stat .v.ok { color: var(--good); }
-      .stat .v.idle { color: var(--faint); }
-
-      /* ---------- activity strip ---------- */
-
-      .block { margin-top: 20px; }
-
-      .block-title {
-        display: flex;
-        align-items: baseline;
-        justify-content: space-between;
-        gap: 10px;
-        margin: 0 0 9px;
-        font-size: 0.71rem;
-        font-weight: 600;
-        letter-spacing: 0.12em;
-        text-transform: uppercase;
-        color: var(--faint);
-      }
-
-      /* A grid of equal columns, not flex: 30 flex children with a min-width
-         overflowed their container on narrow viewports. */
-      .strip {
-        display: grid;
-        grid-auto-flow: column;
-        grid-auto-columns: minmax(2px, 1fr);
-        align-items: end;
-        gap: 3px;
-        height: 62px;
-        padding: 8px 10px;
-        background: rgba(8, 14, 28, 0.5);
-        border: 1px solid var(--border);
-        border-radius: 14px;
-      }
-
-      .strip .bar {
-        width: 100%;
-        border-radius: 2px;
-        background: var(--accent);
-        opacity: 0.28;
-        min-height: 3px;
-        transition: opacity 0.15s ease;
-      }
-
-      .strip .bar[data-level="1"] { opacity: 0.5; }
-      .strip .bar[data-level="2"] { opacity: 0.74; }
-      .strip .bar[data-level="3"] { opacity: 1; }
-      .strip .bar[data-level="4"] { opacity: 1; box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.5); }
-      .strip .bar.empty { background: var(--faint); opacity: 0.16; }
-      .strip .bar:hover { opacity: 1; }
-
-      /* ---------- difficulty bar ---------- */
-
-      .meter {
-        display: flex;
-        height: 10px;
-        border-radius: 999px;
-        overflow: hidden;
-        background: rgba(8, 14, 28, 0.6);
-        border: 1px solid var(--border);
-      }
-
-      .meter span { display: block; height: 100%; }
-      .meter .e { background: var(--good); }
-      .meter .m { background: var(--warn); }
-      .meter .h { background: var(--bad); }
-
-      .legend { display: flex; gap: 16px; flex-wrap: wrap; margin-top: 10px; }
-
-      .legend div { display: flex; align-items: center; gap: 7px; min-width: 0; font-size: 0.82rem; color: var(--muted); }
-      .legend i { width: 8px; height: 8px; border-radius: 3px; display: block; }
-      .legend b { color: var(--text); font-variant-numeric: tabular-nums; }
-
-      /* ---------- disconnected ---------- */
-
-      .empty {
-        margin-top: 20px;
-        padding: 18px;
-        border: 1px dashed var(--border-strong);
-        border-radius: 14px;
-        background: rgba(8, 14, 28, 0.4);
-      }
-
-      .empty p { margin: 0; color: var(--muted); font-size: 0.9rem; }
-
-      .empty .cta { margin-top: 14px; width: fit-content; }
-
-      /* A long .env example in a <code> is one unbreakable token, which used to
-         give the whole page a horizontal scrollbar on a phone. */
-      .empty code { overflow-wrap: anywhere; }
-
-      /* ---------- site status ---------- */
-
-      .card.wide { grid-column: 1 / -1; }
-
-      .site-list { display: flex; flex-direction: column; gap: 2px; margin-top: 4px; }
-
-      .site {
-        display: grid;
-        grid-template-columns: 14px minmax(0, 1.6fr) minmax(0, 1.4fr) auto auto;
-        align-items: center;
-        gap: 12px;
-        padding: 11px 12px;
-        border-radius: 12px;
-        transition: background 0.15s ease;
-      }
-
-      .site:hover { background: rgba(148, 163, 184, 0.07); }
-
-      .site + .site { box-shadow: inset 0 1px 0 rgba(148, 163, 184, 0.09); }
-
-      .site .led {
-        width: 9px;
-        height: 9px;
-        border-radius: 50%;
-        background: var(--faint);
-        box-shadow: 0 0 0 3px rgba(148, 163, 184, 0.12);
-      }
-
-      .site.up .led { background: var(--good); box-shadow: 0 0 0 3px rgba(52, 211, 153, 0.18); }
-      .site.down .led { background: var(--bad); box-shadow: 0 0 0 3px rgba(251, 113, 133, 0.2); }
-
-      .site .name {
-        min-width: 0;
-        font-weight: 600;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-      }
-
-      .site .target {
-        min-width: 0;
-        color: var(--muted);
-        font-size: 0.82rem;
-        font-family: var(--mono);
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        text-decoration: none;
-      }
-
-      .site .target:hover { color: var(--text); text-decoration: underline; }
-
-      .site .detail {
-        color: var(--muted);
-        font-size: 0.82rem;
-        white-space: nowrap;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        max-width: 26ch;
-      }
-
-      .site.down .detail { color: #ffc4cd; }
-
-      .site .latency {
-        color: var(--muted);
-        font-size: 0.82rem;
-        font-variant-numeric: tabular-nums;
-        text-align: right;
-        white-space: nowrap;
-        min-width: 6ch;
-      }
-
-      .site.up[data-slow="1"] .latency { color: var(--warn); }
-
-      .site-head {
-        display: grid;
-        grid-template-columns: 14px minmax(0, 1.6fr) minmax(0, 1.4fr) auto auto;
-        gap: 12px;
-        padding: 0 12px 6px;
-        font-size: 0.68rem;
-        font-weight: 600;
-        letter-spacing: 0.1em;
-        text-transform: uppercase;
-        color: var(--faint);
-      }
-
-      @media (max-width: 760px) {
-        .site,
-        .site-head { grid-template-columns: 14px minmax(0, 1fr) auto; }
-        .site .target,
-        .site-head .h-url { display: none; }
-        .site-head .h-detail { display: none; }
-        /* On a phone the reason a site is down matters more than keeping the
-           row one line tall, so it wraps under the name. */
-        .site .detail {
-          grid-column: 2 / 4;
-          max-width: none;
-          white-space: normal;
-          overflow: visible;
-          line-height: 1.35;
-        }
-      }
-
-      /* ---------- pomodoro ---------- */
-
-      .focus-main {
-        display: flex;
-        align-items: center;
-        gap: 26px;
-        margin-top: 4px;
-      }
-
-      /* The ring doubles as the progress readout, so there is no separate bar to
-         keep in sync with the clock. */
-      .ring { position: relative; flex: none; width: 176px; height: 176px; }
-
-      .ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-
-      .ring circle { fill: none; stroke-width: 9; }
-
-      .ring .track { stroke: rgba(8, 14, 28, 0.7); }
-
-      .ring .value {
-        stroke: var(--accent);
-        stroke-linecap: round;
-        transition: stroke-dashoffset 0.9s linear;
-      }
-
-      .ring .readout {
-        position: absolute;
-        inset: 0;
-        display: grid;
-        place-content: center;
-        text-align: center;
-        gap: 2px;
-      }
-
-      .ring .readout .time {
-        font-size: 2.9rem;
-        font-weight: 700;
-        letter-spacing: -0.045em;
-        font-variant-numeric: tabular-nums;
-        line-height: 1;
-      }
-
-      .ring .readout .phase {
-        font-size: 0.7rem;
-        font-weight: 600;
-        letter-spacing: 0.14em;
-        text-transform: uppercase;
-        color: var(--accent);
-      }
-
-      .focus-side { flex: 1 1 auto; min-width: 0; }
-
-      .focus-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; }
-
-      /* Wider than the header buttons because this is the one thing on the page
-         that is pressed rather than glanced at. */
-      .btn.primary {
-        padding: 10px 20px;
-        font-size: 0.9rem;
-        background: var(--accent);
-        border-color: var(--accent);
-        color: #0b1020;
-      }
-
-      .btn.primary:hover { background: var(--accent); filter: brightness(1.1); }
-      .btn:disabled { opacity: 0.45; cursor: default; transform: none; }
-
-      .focus-note {
-        margin: 14px 0 0;
-        font-size: 0.85rem;
-        color: var(--muted);
-        min-height: 1.3em;
-      }
-
-      /* The note under the ring counts down, so it cannot be the live region:
-         that would read a minute at a time. Round changes are announced here
-         instead, and only when something has actually changed. */
-      .sr-only {
-        position: absolute;
-        width: 1px;
-        height: 1px;
-        margin: -1px;
-        padding: 0;
-        overflow: hidden;
-        clip-path: inset(50%);
-        white-space: nowrap;
-      }
-
-      /* ---------- settings form ---------- */
-
-      .settings {
-        margin-top: 18px;
-        padding-top: 16px;
-        border-top: 1px solid var(--border);
-      }
-
-      .settings summary {
-        cursor: pointer;
-        font-size: 0.8rem;
-        font-weight: 600;
-        color: var(--muted);
-        list-style: none;
-      }
-
-      .settings summary::-webkit-details-marker { display: none; }
-      .settings summary::before { content: "› "; color: var(--faint); }
-      .settings[open] summary::before { content: "‹ "; }
-      .settings summary:hover { color: var(--text); }
-
-      .fields {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(112px, 1fr));
-        gap: 12px;
-        margin-top: 16px;
-      }
-
-      .field { min-width: 0; }
-
-      .field label {
-        display: block;
-        font-size: 0.68rem;
-        font-weight: 600;
-        letter-spacing: 0.1em;
-        text-transform: uppercase;
-        color: var(--faint);
-      }
-
-      .field input {
-        width: 100%;
-        margin-top: 6px;
-        padding: 8px 10px;
-        border-radius: 11px;
-        border: 1px solid var(--border-strong);
-        background: rgba(8, 14, 28, 0.55);
-        color: var(--text);
-        font: inherit;
-        font-size: 0.95rem;
-        font-variant-numeric: tabular-nums;
-      }
-
-      .field input:focus { outline: 2px solid var(--accent); outline-offset: 1px; }
-
-      .settings-foot {
-        display: flex;
-        align-items: center;
-        gap: 12px;
-        flex-wrap: wrap;
-        margin-top: 14px;
-      }
-
-      .settings-foot p { margin: 0; font-size: 0.78rem; color: var(--faint); }
-
-      @media (max-width: 620px) {
-        .focus-main { flex-direction: column; gap: 18px; }
-        .focus-actions { justify-content: center; }
-      }
-
-      /* ---------- footer ---------- */
-
-      .footer {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 14px;
-        flex-wrap: wrap;
-        margin-top: 26px;
-        padding-top: 16px;
-        border-top: 1px solid var(--border);
-        color: var(--faint);
-        font-size: 0.8rem;
-      }
-
-      .footer a { color: var(--muted); text-decoration: none; border-bottom: 1px solid var(--border-strong); }
-      .footer a:hover { color: var(--text); }
-
-      .dot {
-        display: inline-block;
-        width: 7px;
-        height: 7px;
-        border-radius: 50%;
-        background: var(--good);
-        margin-right: 7px;
-        vertical-align: 1px;
-      }
-
-      .dot.stale { background: var(--warn); }
-      .dot.down { background: var(--bad); }
-
-      .tick { animation: tick 0.42s ease-out; }
-
-      @keyframes tick {
-        0% { transform: translateY(-0.14em); opacity: 0.55; }
-        100% { transform: none; opacity: 1; }
-      }
-
-      .skeleton {
-        background: linear-gradient(90deg, rgba(148, 163, 184, 0.1), rgba(148, 163, 184, 0.2), rgba(148, 163, 184, 0.1));
-        background-size: 200% 100%;
-        animation: sweep 1.3s linear infinite;
-        border-radius: 8px;
-        color: transparent;
-      }
-
-      @keyframes sweep {
-        from { background-position: 200% 0; }
-        to { background-position: -200% 0; }
-      }
-
-      @media (max-width: 940px) {
-        .grid { grid-template-columns: minmax(0, 1fr); }
-      }
-
-      @media (max-width: 1020px) {
-        .pulse { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-      }
-
-      @media (max-width: 620px) {
-        .shell { padding: 24px 16px 32px; }
-        .pulse { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .topbar { align-items: flex-start; }
-        .clock { text-align: left; margin-left: 0; }
-        .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .card-head { flex-wrap: wrap; }
-        .head-actions { margin-left: 0; width: 100%; }
-      }
-
-      @media (prefers-reduced-motion: reduce) {
-        * { animation-duration: 0.001ms !important; transition-duration: 0.001ms !important; }
-      }
-    </style>
-  </head>
-  <body>
-    <div class="shell">
-      <header class="topbar">
-        <div class="hello">
-          <p class="eyebrow" id="greeting">Loading</p>
-          <h1 id="headline">Daily Driver</h1>
-          <p class="sub" id="today-status" aria-live="polite">Reading your accounts…</p>
-        </div>
-        <div class="clock">
-          <p class="time"><span id="clock-time">--:--</span><span class="secs" id="clock-secs"></span></p>
-          <p class="date" id="clock-date">&nbsp;</p>
-        </div>
-      </header>
-
-      <section class="pulse" aria-label="Today at a glance">
-        <div class="pulse-item" style="--accent: var(--github)">
-          <p class="label">Commits today</p>
-          <p class="value" id="pulse-commits"><span class="skeleton">&nbsp;</span></p>
-          <p class="note" id="pulse-commits-note">Waiting for GitHub</p>
-        </div>
-        <div class="pulse-item" style="--accent: var(--leetcode)">
-          <p class="label">Solved today</p>
-          <p class="value" id="pulse-solves"><span class="skeleton">&nbsp;</span></p>
-          <p class="note" id="pulse-solves-note">Waiting for LeetCode</p>
-        </div>
-        <div class="pulse-item" style="--accent: var(--good)">
-          <p class="label">Best streak</p>
-          <p class="value" id="pulse-streak"><span class="skeleton">&nbsp;</span></p>
-          <p class="note" id="pulse-streak-note">Days in a row</p>
-        </div>
-        <div class="pulse-item" style="--accent: var(--good)">
-          <p class="label">Focus rounds</p>
-          <p class="value" id="pulse-focus"><span class="skeleton">&nbsp;</span></p>
-          <p class="note" id="pulse-focus-note">Timer loading</p>
-        </div>
-        <div class="pulse-item" style="--accent: var(--info)">
-          <p class="label">Sites online</p>
-          <p class="value" id="pulse-sites"><span class="skeleton">&nbsp;</span></p>
-          <p class="note" id="pulse-sites-note">Checking your sites</p>
-        </div>
-      </section>
-
-      <main class="grid">
-        <section class="card" id="github-card" style="--accent: var(--github)" aria-labelledby="github-brand">
-          <div class="card-head">
-            <div class="avatar" id="github-avatar" aria-hidden="true"></div>
-            <div class="who">
-              <p class="handle" id="github-user">GitHub</p>
-              <p class="brand" id="github-brand">GitHub</p>
-            </div>
-            <div class="head-actions">
-              <a class="btn ghost" id="github-profile" target="_blank" rel="noopener" hidden>Profile</a>
-              <a class="btn" id="github-link" href="/auth/github" hidden>Connect</a>
-            </div>
-          </div>
-
-          <div id="github-connected">
-            <div class="stats">
-              <div class="stat">
-                <p class="k">30d activity</p>
-                <p class="v" id="gh-activity">0</p>
-              </div>
-              <div class="stat">
-                <p class="k">Streak</p>
-                <p class="v" id="gh-streak">0</p>
-              </div>
-              <div class="stat">
-                <p class="k">Repos</p>
-                <p class="v" id="gh-repos">0</p>
-              </div>
-            </div>
-
-            <div class="block">
-              <p class="block-title"><span>Last 30 days</span><span id="gh-today">nothing yet</span></p>
-              <div class="strip" id="gh-strip" role="img" aria-label="Daily public activity for the last 30 days"></div>
-            </div>
-
-            <div class="block">
-              <p class="block-title"><span>Top repository</span></p>
-              <p class="v" id="gh-top-repo" style="margin: 0; font-size: 1.1rem; letter-spacing: -0.02em;">—</p>
-            </div>
-          </div>
-
-          <div class="empty" id="github-empty" hidden>
-            <p id="github-reason">Not connected.</p>
-            <a class="btn" id="github-reconnect" href="/auth/github">Connect GitHub</a>
-          </div>
-        </section>
-
-        <section class="card" id="leetcode-card" style="--accent: var(--leetcode)" aria-labelledby="leetcode-brand">
-          <div class="card-head">
-            <div class="avatar" id="leetcode-avatar" aria-hidden="true"></div>
-            <div class="who">
-              <p class="handle" id="leetcode-user">LeetCode</p>
-              <p class="brand" id="leetcode-brand">LeetCode</p>
-            </div>
-            <div class="head-actions">
-              <a class="btn ghost" id="leetcode-profile" target="_blank" rel="noopener" hidden>Profile</a>
-              <a class="btn" id="leetcode-link" href="/leetcode/login" hidden>Connect</a>
-            </div>
-          </div>
-
-          <div id="leetcode-connected">
-            <div class="stats">
-              <div class="stat">
-                <p class="k">Solved today</p>
-                <p class="v" id="lc-today">0</p>
-              </div>
-              <div class="stat">
-                <p class="k">Streak</p>
-                <p class="v" id="lc-streak">0</p>
-              </div>
-              <div class="stat">
-                <p class="k">Acceptance</p>
-                <p class="v" id="lc-acceptance">0%</p>
-              </div>
-            </div>
-
-            <div class="block">
-              <p class="block-title"><span>Solved by difficulty</span><span id="lc-total">0 total</span></p>
-              <div class="meter" id="lc-meter" role="img" aria-label="Problems solved by difficulty">
-                <span class="e" id="lc-e" style="width: 0%"></span>
-                <span class="m" id="lc-m" style="width: 0%"></span>
-                <span class="h" id="lc-h" style="width: 0%"></span>
-              </div>
-              <div class="legend">
-                <div><i style="background: var(--good)"></i>Easy <b id="lc-easy">0</b></div>
-                <div><i style="background: var(--warn)"></i>Medium <b id="lc-medium">0</b></div>
-                <div><i style="background: var(--bad)"></i>Hard <b id="lc-hard">0</b></div>
-              </div>
-            </div>
-
-            <div class="block">
-              <p class="block-title"><span>Global ranking</span></p>
-              <p class="v" id="lc-ranking" style="margin: 0; font-size: 1.1rem; letter-spacing: -0.02em;">—</p>
-            </div>
-          </div>
-
-          <div class="empty" id="leetcode-empty" hidden>
-            <p id="leetcode-reason">Not connected.</p>
-            <a class="btn" id="leetcode-reconnect" href="/leetcode/login">Connect LeetCode</a>
-          </div>
-        </section>
-
-        <section class="card wide" id="pomodoro-card" style="--accent: var(--pomodoro)" aria-labelledby="pomodoro-brand">
-          <div class="card-head">
-            <div class="avatar" aria-hidden="true">◷</div>
-            <div class="who">
-              <p class="handle" id="pomodoro-user">Focus</p>
-              <p class="brand" id="pomodoro-brand">Pomodoro</p>
-            </div>
-            <div class="head-actions">
-              <button class="btn ghost" id="pomodoro-clear" type="button">Clear today</button>
-            </div>
-          </div>
-
-          <div class="focus-main">
-            <div class="ring" id="pomodoro-ring">
-              <svg viewBox="0 0 120 120" aria-hidden="true" focusable="false">
-                <circle class="track" cx="60" cy="60" r="52"></circle>
-                <circle class="value" id="pomodoro-arc" cx="60" cy="60" r="52"></circle>
-              </svg>
-              <div class="readout">
-                <p class="time" id="pomodoro-time" role="timer">--:--</p>
-                <p class="phase" id="pomodoro-phase">Focus</p>
-              </div>
-            </div>
-
-            <div class="focus-side">
-              <div class="focus-actions">
-                <button class="btn primary" id="pomodoro-toggle" type="button">Start</button>
-                <button class="btn" id="pomodoro-reset" type="button">Reset</button>
-                <button class="btn ghost" id="pomodoro-skip" type="button">Skip</button>
-              </div>
-              <p class="focus-note" id="pomodoro-note">Loading your timer…</p>
-              <p class="sr-only" id="pomodoro-live" aria-live="polite"></p>
-              <div class="legend">
-                <div><i style="background: var(--pomodoro)"></i>Rounds today <b id="pomo-rounds">0</b></div>
-                <div><i style="background: var(--good)"></i>Focus time <b id="pomo-focus-time">0m</b></div>
-                <div><i style="background: var(--warn)"></i>Daily goal <b id="pomo-goal">0 / 0</b></div>
-              </div>
-            </div>
-          </div>
-
-          <div class="block">
-            <p class="block-title"><span>This week</span><span id="pomo-week-total">0 rounds</span></p>
-            <div class="strip" id="pomo-week" role="img" aria-label="Focus rounds completed each day over the last week"></div>
-          </div>
-
-          <details class="settings" id="pomodoro-settings">
-            <summary>Customize the cycle</summary>
-            <form id="pomodoro-form">
-              <div class="fields">
-                <div class="field">
-                  <label for="pomo-work">Focus min</label>
-                  <input id="pomo-work" name="work_minutes" type="number" min="1" max="180" step="1" />
-                </div>
-                <div class="field">
-                  <label for="pomo-short">Short break min</label>
-                  <input id="pomo-short" name="short_break_minutes" type="number" min="0" max="60" step="1" />
-                </div>
-                <div class="field">
-                  <label for="pomo-long">Long break min</label>
-                  <input id="pomo-long" name="long_break_minutes" type="number" min="0" max="90" step="1" />
-                </div>
-                <div class="field">
-                  <label for="pomo-rounds">Rounds per long break</label>
-                  <input id="pomo-rounds-input" name="rounds" type="number" min="1" max="12" step="1" />
-                </div>
-                <div class="field">
-                  <label for="pomo-goal-input">Daily goal</label>
-                  <input id="pomo-goal-input" name="daily_goal" type="number" min="0" max="24" step="1" />
-                </div>
-              </div>
-              <div class="settings-foot">
-                <button class="btn" type="submit">Save</button>
-                <p id="pomodoro-saved" aria-live="polite"></p>
-              </div>
-            </form>
-          </details>
-        </section>
-
-        <section class="card wide" id="sites-card" style="--accent: var(--info)" aria-labelledby="sites-brand">
-          <div class="card-head">
-            <div class="avatar" id="sites-avatar" aria-hidden="true">◎</div>
-            <div class="who">
-              <p class="handle" id="sites-user">Self-hosted</p>
-              <p class="brand" id="sites-brand">Uptime</p>
-            </div>
-            <div class="head-actions">
-              <button class="btn" id="sites-refresh" type="button">Check now</button>
-            </div>
-          </div>
-
-          <div class="site-head" id="sites-head" hidden>
-            <span></span>
-            <span>Service</span>
-            <span class="h-url">Endpoint</span>
-            <span class="h-detail">Status</span>
-            <span>Latency</span>
-          </div>
-          <div class="site-list" id="sites-list" role="list"></div>
-
-          <div class="empty" id="sites-empty" hidden>
-            <p id="sites-hint">No sites configured yet. Add them to <code>.env</code> as
-              <code>SELF_HOSTED_SITES=blog=https://blog.example.com,immich=http://10.0.0.4:2283</code>,
-              then restart. Append <code>|keyword</code> to require a string in the response body.
-            </p>
-          </div>
-        </section>
-      </main>
-
-      <footer class="footer">
-        <p style="margin: 0"><span class="dot" id="health"></span><span id="updated">Loading…</span></p>
-        <p style="margin: 0"><a href="/logout">Sign out</a> · refreshes every minute</p>
-      </footer>
-    </div>
-
-    <noscript>
-      <p style="max-width: 1180px; margin: 0 auto; padding: 0 22px 30px; color: #97a6bf;">
-        This dashboard needs JavaScript to read your accounts. The API is still available at
-        <a href="/api/dashboard" style="color: #eaf1fb;">/api/dashboard</a>.
-      </p>
-    </noscript>
-
-    <script>
-      window.POMODORO_CSRF = {{ csrf | tojson }};
-    </script>
-    <script>
-      const REFRESH_MS = 60000;
-      const SITE_REFRESH_MS = 60000;
-      const POMODORO_REFRESH_MS = 30000;
-      const reduced = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-      let lastPayload = null;
-      let loadedAt = null;
-
-      const byId = (id) => document.getElementById(id);
-
-      function setText(id, value) {
-        const el = byId(id);
-        if (el) el.textContent = value;
-      }
-
-      function plural(count, word) {
-        return count + ' ' + word + (count === 1 ? '' : 's');
-      }
-
-      function initials(name) {
-        const clean = String(name || '').replace(/[^a-zA-Z0-9 ]/g, ' ').trim();
-        if (!clean) return '·';
-        return clean.split(/\s+/).slice(0, 2).map((part) => part[0].toUpperCase()).join('');
-      }
-
-      function paintAvatar(nodeId, url, name) {
-        const box = byId(nodeId);
-        if (!box) return;
-        box.textContent = initials(name);
-        box.dataset.fallback = '1';
-        if (!url) return;
-        const img = document.createElement('img');
-        img.alt = '';
-        img.referrerPolicy = 'no-referrer';
-        img.addEventListener('load', () => {
-          box.dataset.fallback = '0';
-          box.textContent = '';
-          box.appendChild(img);
-        });
-        img.src = url;
-      }
-
-      function showProfile(linkId, url) {
-        const link = byId(linkId);
-        if (!link) return;
-        if (url) {
-          link.href = url;
-          link.hidden = false;
-        } else {
-          link.hidden = true;
-        }
-      }
-
-      // The number is written once, correctly, and the animation is decoration
-      // layered on top. Animating the text itself would show a wrong value
-      // whenever the frame loop is throttled, such as in a background tab.
-      function setNumber(id, value, suffix) {
-        const el = byId(id);
-        if (!el) return;
-        const target = Number(value) || 0;
-        const text = target + (suffix || '');
-        const previous = el.dataset.value;
-        el.dataset.value = String(target);
-        el.textContent = text;
-        if (reduced || previous === undefined || previous === String(target)) return;
-        el.classList.remove('tick');
-        void el.offsetWidth;
-        el.classList.add('tick');
-      }
-
-      function toneFor(done, count) {
-        if (done) return 'ok';
-        return count > 0 ? '' : 'idle';
-      }
-
-      function drawStrip(days) {
-        const strip = byId('gh-strip');
-        if (!strip) return;
-        strip.textContent = '';
-        if (!days || !days.length) {
-          for (let i = 0; i < 30; i += 1) {
-            const filler = document.createElement('div');
-            filler.className = 'bar empty';
-            filler.style.height = '100%';
-            strip.appendChild(filler);
-          }
-          return;
-        }
-        const peak = days.reduce((best, day) => Math.max(best, day.count || 0), 0) || 1;
-        days.forEach((day, index) => {
-          const count = day.count || 0;
-          const bar = document.createElement('div');
-          const ratio = count / peak;
-          let level = 0;
-          if (count > 0) {
-            if (ratio <= 0.25) level = 1;
-            else if (ratio <= 0.5) level = 2;
-            else if (ratio < 1) level = 3;
-            else level = 4;
-          }
-          bar.className = count > 0 ? 'bar' : 'bar empty';
-          bar.dataset.level = String(level);
-          bar.style.height = count > 0 ? Math.max(12, Math.round(ratio * 100)) + '%' : '100%';
-          const when = new Date(day.date + 'T00:00:00');
-          const label = when.toLocaleDateString([], { month: 'short', day: 'numeric' });
-          bar.title = label + ': ' + plural(count, 'event');
-          if (index === days.length - 1) bar.style.outline = '1px solid rgba(255,255,255,0.55)';
-          strip.appendChild(bar);
-        });
-      }
-
-      function renderGithub(github) {
-        const connected = Boolean(github.connected);
-        byId('github-connected').hidden = !connected;
-        byId('github-empty').hidden = connected;
-        byId('github-link').hidden = connected;
-        if (!connected) {
-          showProfile('github-profile', '');
-          setText('github-reason', github.reason || 'Not connected.');
-          return;
-        }
-        showProfile('github-profile', github.url);
-        setText('github-user', github.name || github.username || 'GitHub');
-        paintAvatar('github-avatar', github.avatar, github.name || github.username);
-        setNumber('gh-activity', github.activity_count);
-        setNumber('gh-streak', github.current_streak, github.current_streak === 1 ? ' day' : ' days');
-        setNumber('gh-repos', github.public_repos);
-        setText('gh-today', github.today_commit_count > 0
-          ? plural(github.today_commit_count, 'event') + ' today'
-          : 'quiet today');
-        drawStrip(github.days);
-        setText('gh-top-repo', github.top_repo || '—');
-      }
-
-      function renderLeetcode(leetcode) {
-        const connected = Boolean(leetcode.connected);
-        byId('leetcode-connected').hidden = !connected;
-        byId('leetcode-empty').hidden = connected;
-        byId('leetcode-link').hidden = connected;
-        if (!connected) {
-          showProfile('leetcode-profile', '');
-          setText('leetcode-reason', leetcode.reason || 'Not connected.');
-          return;
-        }
-        showProfile('leetcode-profile', leetcode.username
-          ? 'https://leetcode.com/u/' + encodeURIComponent(leetcode.username) + '/'
-          : '');
-        setText('leetcode-user', leetcode.name || leetcode.username || 'LeetCode');
-        paintAvatar('leetcode-avatar', leetcode.avatar, leetcode.name || leetcode.username);
-        setNumber('lc-today', leetcode.today_solved_count);
-        setNumber('lc-streak', leetcode.current_streak, leetcode.current_streak === 1 ? ' day' : ' days');
-        setText('lc-acceptance', Number(leetcode.acceptance_rate || 0).toFixed(1) + '%');
-
-        const easy = Number(leetcode.easy) || 0;
-        const medium = Number(leetcode.medium) || 0;
-        const hard = Number(leetcode.hard) || 0;
-        const total = easy + medium + hard;
-        setText('lc-easy', easy);
-        setText('lc-medium', medium);
-        setText('lc-hard', hard);
-        setText('lc-total', plural(total, 'problem') + ' solved');
-        const pct = (value) => (total > 0 ? (value / total) * 100 : 0) + '%';
-        byId('lc-e').style.width = pct(easy);
-        byId('lc-m').style.width = pct(medium);
-        byId('lc-h').style.width = pct(hard);
-        setText('lc-ranking', leetcode.ranking ? '#' + Number(leetcode.ranking).toLocaleString() : 'Unranked');
-      }
-
-      function renderPulse(github, leetcode) {
-        const commits = Number(github.today_commit_count) || 0;
-        const solves = Number(leetcode.today_solved_count) || 0;
-        const streaks = [github.current_streak, leetcode.current_streak].filter((n) => Number(n) > 0);
-
-        setNumber('pulse-commits', commits);
-        setNumber('pulse-solves', solves);
-        const best = streaks.length ? Math.max.apply(null, streaks) : 0;
-        setNumber('pulse-streak', best, best === 1 ? ' day' : (best > 0 ? ' days' : ''));
-
-        setText('pulse-commits-note', github.connected
-          ? (commits > 0 ? 'Shipped today' : 'Nothing pushed yet')
-          : 'GitHub not connected');
-        setText('pulse-solves-note', leetcode.connected
-          ? (solves > 0 ? 'Keep the run going' : 'No solves yet today')
-          : 'LeetCode not connected');
-        setText('pulse-streak-note', streaks.length
-          ? 'Longest active run'
-          : 'No active streak');
-      }
-
-      function renderHeadline(github, leetcode) {
-        const who = github.name || leetcode.name || '';
-        setText('greeting', 'Daily driver');
-        setText('headline', who ? who + "'s dashboard" : 'Daily Driver');
-      }
-
-      function render(data) {
-        lastPayload = data;
-        loadedAt = Date.now();
-
-        const github = data.github || {};
-        const leetcode = data.leetcode || {};
-        const daily = data.daily_summary || {};
-
-        renderHeadline(github, leetcode);
-        renderPulse(github, leetcode);
-        renderGithub(github);
-        renderLeetcode(leetcode);
-        setText('today-status', daily.summary || daily.status || 'Here is where your day stands.');
-
-        if (data.time) {
-          const stamp = new Date(data.time);
-          if (!Number.isNaN(stamp.getTime())) {
-            setText('greeting', (data.greeting || 'Hello') + ', ' +
-              stamp.toLocaleDateString([], { weekday: 'long' }));
-          }
-        }
-        markHealthy();
-      }
-
-      function markHealthy() {
-        const dot = byId('health');
-        if (dot) dot.className = 'dot';
-        tickUpdated();
-      }
-
-      function markStale(reason) {
-        const dot = byId('health');
-        if (dot) dot.className = 'dot down';
-        setText('updated', reason);
-      }
-
-      function tickUpdated() {
-        if (!loadedAt) return;
-        const seconds = Math.round((Date.now() - loadedAt) / 1000);
-        const label = seconds < 5 ? 'just now'
-          : seconds < 60 ? seconds + 's ago'
-          : Math.round(seconds / 60) + 'm ago';
-        setText('updated', 'Updated ' + label);
-      }
-
-      function renderSites(data) {
-        const list = byId('sites-list');
-        const empty = byId('sites-empty');
-        const head = byId('sites-head');
-        if (!list) return;
-
-        const sites = (data && data.sites) || [];
-        const configured = (data && data.configured) || 0;
-        const up = (data && data.up) || 0;
-        const down = (data && data.down) || 0;
-
-        head.hidden = sites.length === 0;
-        empty.hidden = configured > 0;
-        list.textContent = '';
-
-        sites.forEach((site) => {
-          const row = document.createElement('div');
-          row.className = 'site ' + (site.up ? 'up' : 'down');
-          row.setAttribute('role', 'listitem');
-          const slow = site.up && site.latency_ms != null && site.latency_ms > 1500;
-          if (slow) row.dataset.slow = '1';
-
-          const led = document.createElement('span');
-          led.className = 'led';
-
-          const name = document.createElement('span');
-          name.className = 'name';
-          name.textContent = site.name || site.url;
-
-          const link = document.createElement('a');
-          link.className = 'target';
-          link.href = site.url;
-          link.textContent = site.url.replace(/^https?:\/\//, '');
-          link.target = '_blank';
-          link.rel = 'noopener';
-
-          const detail = document.createElement('span');
-          detail.className = 'detail';
-          detail.textContent = site.up
-            ? (slow ? 'slow response' : 'operational')
-            : (site.detail || 'unreachable');
-
-          const latency = document.createElement('span');
-          latency.className = 'latency';
-          latency.textContent = site.latency_ms == null ? '—' : site.latency_ms + ' ms';
-
-          row.appendChild(led);
-          row.appendChild(name);
-          row.appendChild(link);
-          row.appendChild(detail);
-          row.appendChild(latency);
-          list.appendChild(row);
-        });
-
-        setText('sites-user', configured > 0
-          ? plural(configured, 'service') + ' monitored'
-          : 'Self-hosted');
-        setNumber('pulse-sites', up, configured > 0 ? ' / ' + configured : '');
-        setText('pulse-sites-note', configured === 0
-          ? 'Not configured'
-          : down > 0
-            ? down + ' down: ' + sites.filter((s) => !s.up).map((s) => s.name).join(', ')
-            : 'All operational');
-      }
-
-      function markSitesStale() {
-        setText('pulse-sites-note', 'Could not check sites');
-      }
-
-      function loadSites(force) {
-        return fetch('/api/sites' + (force ? '?refresh=1' : ''), {
-          headers: { Accept: 'application/json' }
-        })
-          .then((response) => {
-            if (!response.ok) throw new Error('HTTP ' + response.status);
-            return response.json();
-          })
-          .then(renderSites)
-          .catch((error) => {
-            if (!byId('sites-list').children.length) markSitesStale();
-            console.error(error);
-          });
-      }
-
-      /* ---------- pomodoro ---------- */
-
-      const RING_RADIUS = 52;
-      const RING_LENGTH = 2 * Math.PI * RING_RADIUS;
-      // The server holds the timer, so the browser has to know when the round it
-      // last read is due and how far its own clock is from the server's. Ticking
-      // from that keeps the countdown on time; a poll only corrects it, so the
-      // chime lands when the round actually ends rather than when the next poll
-      // happens to notice.
-      let focus = null;
-      let focusDueAt = 0;
-      let focusSkewMs = 0;
-      let focusBusy = false;
-      let focusAnnounced = false;
-      // Set while one of our own actions paints, so a mode change it caused is
-      // announced once by the action rather than twice.
-      let focusQuiet = false;
-      let focusAudio = null;
-
-      function clockText(seconds) {
-        const left = Math.max(0, Math.round(seconds));
-        return Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
-      }
-
-      function focusRemaining() {
-        if (!focus || !focus.running) return focus ? focus.remaining : 0;
-        return Math.max(0, Math.round((focusDueAt - (Date.now() + focusSkewMs)) / 1000));
-      }
-
-      function paintRing(seconds) {
-        const arc = byId('pomodoro-arc');
-        const total = (focus && focus.total) || 1;
-        if (!arc) return;
-        // The ring empties as the round runs down, so the eye gets the remaining
-        // time as an area as well as a number.
-        const spent = Math.min(1, Math.max(0, 1 - seconds / total));
-        arc.setAttribute('stroke-dasharray', RING_LENGTH.toFixed(2));
-        arc.setAttribute('stroke-dashoffset', (RING_LENGTH * (1 - spent)).toFixed(2));
-      }
-
-      function focusStatus() {
-        if (!focus) return '';
-        if (focus.running) return focus.label + ' · ' + clockText(focusRemaining()) + ' left';
-        if (focus.remaining < focus.total) {
-          return 'Paused at ' + clockText(focus.remaining) + ' of ' + focus.label.toLowerCase();
-        }
-        const settings = focus.settings;
-        return focus.is_break
-          ? 'Break ready · ' + clockText(focus.remaining)
-          : settings.work_minutes + ' min focus, ' + settings.short_break_minutes +
-            ' min break · goal ' + settings.daily_goal;
-      }
-
-      function paintFocusPulse() {
-        if (!focus) return;
-        const goal = Number(focus.daily_goal) || 0;
-        setNumber('pulse-focus', focus.rounds_today);
-        if (focus.running) {
-          setText('pulse-focus-note', focusStatus());
-        } else if (goal > 0) {
-          setText('pulse-focus-note', focus.goal_met
-            ? 'Daily goal met'
-            : plural(goal - focus.rounds_today, 'round') + ' to your goal of ' + goal);
-        } else {
-          setText('pulse-focus-note', plural(focus.focused_minutes_today, 'minute') + ' focused');
-        }
-      }
-
-      function drawWeek(history, today) {
-        const strip = byId('pomo-week');
-        if (!strip) return;
-        const counts = history || [];
-        const byDate = {};
-        counts.forEach((day) => { byDate[day.date] = day.rounds || 0; });
-        if (focus) byDate[focus.date] = focus.rounds_today;
-
-        // The week ends today. Anything the history holds that falls outside the
-        // last seven days is not shown, since a day with no data is not a zero.
-        const days = [];
-        const end = new Date((today || focus && focus.date) + 'T00:00:00');
-        for (let back = 6; back >= 0; back -= 1) {
-          const when = new Date(end.getTime() - back * 86400000);
-          const iso = when.getFullYear() + '-' +
-            String(when.getMonth() + 1).padStart(2, '0') + '-' +
-            String(when.getDate()).padStart(2, '0');
-          days.push({ date: iso, rounds: byDate[iso] || 0, when: when });
-        }
-
-        // Against the goal rather than the week's best, so a good week still reads
-        // as a good week instead of always topping out.
-        const peak = Math.max(Number(focus && focus.daily_goal) || 0, 1);
-        const total = days.reduce((sum, day) => sum + day.rounds, 0);
-        strip.textContent = '';
-        days.forEach((day) => {
-          const bar = document.createElement('div');
-          const ratio = day.rounds / peak;
-          const level = day.rounds === 0 ? 0 : ratio >= 1 ? 4 : ratio > 0.66 ? 3 : ratio > 0.33 ? 2 : 1;
-          bar.className = day.rounds > 0 ? 'bar' : 'bar empty';
-          bar.dataset.level = String(level);
-          bar.style.height = day.rounds > 0 ? Math.max(14, Math.round(ratio * 100)) + '%' : '100%';
-          bar.title = day.when.toLocaleDateString([], { month: 'short', day: 'numeric' }) +
-            ': ' + plural(day.rounds, 'round');
-          strip.appendChild(bar);
-        });
-        setText('pomo-week-total', plural(total, 'round') + ' this week');
-      }
-
-      function paintFocusForm(settings) {
-        const form = byId('pomodoro-form');
-        if (!form) return;
-        // Never overwrite a field being typed into: a poll lands every 30 seconds,
-        // which is about how long it takes to type a number.
-        if (form.contains(document.activeElement)) return;
-        form.elements.work_minutes.value = settings.work_minutes;
-        form.elements.short_break_minutes.value = settings.short_break_minutes;
-        form.elements.long_break_minutes.value = settings.long_break_minutes;
-        form.elements.rounds.value = settings.rounds;
-        form.elements.daily_goal.value = settings.daily_goal;
-      }
-
-      function paintFocusToggle() {
-        const toggle = byId('pomodoro-toggle');
-        if (!toggle || !focus || focusBusy) return;
-        const paused = !focus.running && focus.remaining < focus.total;
-        toggle.textContent = focus.running ? 'Pause' : (paused ? 'Resume' : 'Start');
-      }
-
-      function announceFocus(message) {
-        if (message) setText('pomodoro-live', message);
-      }
-
-      // What a screen reader is told after each of our own actions, since the
-      // server only narrates a round that ran out on its own.
-      const FOCUS_REPLIES = {
-        start: (s, wasPaused) => s.label + (wasPaused ? ' resumed.' : ' started.'),
-        pause: () => 'Timer paused.',
-        reset: (s) => s.label + ' back to ' + clockText(s.total) + '.',
-        skip: (s) => (s.is_break ? 'Break skipped.' : 'Round skipped, uncounted.'),
-        settings: () => 'Cycle updated.',
-        clear_today: () => "Today's counts cleared."
-      };
-
-      function renderFocus(state) {
-        if (!state) return;
-        const changed = Boolean(focus) && focus.mode !== state.mode;
-        focus = state;
-        focusDueAt = Date.now() + state.remaining * 1000;
-        focusSkewMs = state.remaining_at * 1000 - Date.now();
-        if (changed) focusAnnounced = false;
-
-        if (changed && !focusQuiet) announceFocus(state.notice || state.label + ' starting.');
-
-        byId('pomodoro-card').style.setProperty('--accent',
-          state.is_break ? 'var(--good)' : 'var(--pomodoro)');
-        setText('pomodoro-phase', state.label);
-        setText('pomodoro-note', state.notice || focusStatus());
-        setNumber('pomo-rounds', state.rounds_today);
-        setText('pomo-focus-time', state.focused_minutes_today + 'm');
-        setText('pomo-goal', Number(state.daily_goal) > 0
-          ? state.rounds_today + ' / ' + state.daily_goal
-          : 'off');
-        setText('pomodoro-user', state.running
-          ? state.label + ' in progress'
-          : state.is_break ? 'Break time' : 'Focus time');
-        paintFocusToggle();
-
-        paintRing(state.remaining);
-        paintFocusPulse();
-        drawWeek(state.history, state.date);
-        paintFocusForm(state.settings);
-      }
-
-      function tickFocus() {
-        if (!focus) return;
-        const left = focusRemaining();
-        setText('pomodoro-time', clockText(left));
-        paintRing(left);
-        if (focus.running) {
-          paintFocusPulse();
-          if (left <= 0 && !focusAnnounced) {
-            focusAnnounced = true;
-            setText('pomodoro-note', focus.is_break
-              ? 'Break over. Start the next round when you are ready.'
-              : 'Time is up. Take the break.');
-            ringChime();
-            // The server owns the transition to the next mode, and it does that on
-            // the read after the round ends. Ask now rather than waiting out the
-            // poll interval with a finished clock on screen.
-            loadFocus();
-          }
-        }
-      }
-
-      function ringChime() {
-        // Two short notes, built here rather than shipped as a file: a timer that
-        // says time is up should not depend on a second request to make noise.
-        try {
-          const Ctx = window.AudioContext || window.webkitAudioContext;
-          if (!Ctx) return;
-          focusAudio = focusAudio || new Ctx();
-          if (focusAudio.state === 'suspended') focusAudio.resume();
-          [0, 0.24].forEach((offset) => {
-            const at = focusAudio.currentTime + offset;
-            const tone = focusAudio.createOscillator();
-            const gain = focusAudio.createGain();
-            tone.type = 'sine';
-            tone.frequency.value = 660;
-            gain.gain.setValueAtTime(0.0001, at);
-            gain.gain.exponentialRampToValueAtTime(0.16, at + 0.02);
-            gain.gain.exponentialRampToValueAtTime(0.0001, at + 0.2);
-            tone.connect(gain).connect(focusAudio.destination);
-            tone.start(at);
-            tone.stop(at + 0.22);
-          });
-        } catch (error) {
-          // A browser that will not play audio is not a reason to fail the timer.
-          console.warn('pomodoro chime unavailable', error);
-        }
-      }
-
-      function setFocusBusy(on) {
-        focusBusy = on;
-        ['pomodoro-toggle', 'pomodoro-reset', 'pomodoro-skip', 'pomodoro-clear'].forEach((id) => {
-          const button = byId(id);
-          if (button) button.disabled = on;
-        });
-        if (!on) {
-          paintFocusToggle();
-          return;
-        }
-        const toggle = byId('pomodoro-toggle');
-        if (toggle) toggle.textContent = 'Working…';
-      }
-
-      function focusAction(action, extra) {
-        if (focusBusy) return Promise.resolve(null);
-        setFocusBusy(true);
-        return fetch('/api/pomodoro', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
-          body: JSON.stringify(Object.assign({
-            action: action,
-            csrf_token: window.POMODORO_CSRF
-          }, extra || {}))
-        })
-          .then((response) => response.json().then((data) => {
-            if (!response.ok) throw new Error(data.error || ('HTTP ' + response.status));
-            return data;
-          }))
-          .then((state) => {
-            // Our own action, so the local announcement has not happened yet.
-            if (action === 'start') focusAnnounced = false;
-            const reply = FOCUS_REPLIES[action];
-            const wasPaused = Boolean(focus) && !focus.running && focus.remaining < focus.total;
-            focusQuiet = true;
-            renderFocus(state);
-            focusQuiet = false;
-            announceFocus(state && (state.notice || (reply ? reply(state, wasPaused) : 'Timer updated.')));
-            return state;
-          })
-          .catch((error) => {
-            setText('pomodoro-note', error.message);
-            announceFocus(error.message);
-            console.error(error);
-            return null;
-          })
-          .then((state) => {
-            setFocusBusy(false);
-            return state;
-          });
-      }
-
-      function loadFocus() {
-        return fetch('/api/pomodoro', { headers: { Accept: 'application/json' } })
-          .then((response) => {
-            if (!response.ok) throw new Error('HTTP ' + response.status);
-            return response.json();
-          })
-          .then(renderFocus)
-          .catch((error) => {
-            if (!focus) setText('pomodoro-note', 'The timer could not load.');
-            console.error(error);
-          });
-      }
-
-      function runClock() {
-        const now = new Date();
-        setText('clock-time', now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }));
-        setText('clock-secs', now.toLocaleTimeString([], { second: '2-digit' }));
-        setText('clock-date', now.toLocaleDateString([], {
-          weekday: 'long', month: 'long', day: 'numeric'
-        }));
-      }
-
-      function load() {
-        return fetch('/api/dashboard', { headers: { Accept: 'application/json' } })
-          .then((response) => {
-            if (!response.ok) throw new Error('HTTP ' + response.status);
-            return response.json();
-          })
-          .then(render)
-          .catch((error) => {
-            if (lastPayload) {
-              const dot = byId('health');
-              if (dot) dot.className = 'dot stale';
-              setText('updated', 'Showing last known data');
-            } else {
-              markStale('Could not reach the server');
-            }
-            console.error(error);
-          });
-      }
-
-      runClock();
-      setInterval(runClock, 1000);
-      setInterval(tickUpdated, 1000);
-      load();
-      setInterval(load, REFRESH_MS);
-
-      // Polled on its own schedule: a site that hangs must not hold up the
-      // dashboard, and the two refresh rates do not have to match.
-      const refreshButton = byId('sites-refresh');
-      if (refreshButton) {
-        refreshButton.addEventListener('click', () => {
-          refreshButton.disabled = true;
-          refreshButton.textContent = 'Checking…';
-          loadSites(true).then(() => {
-            refreshButton.disabled = false;
-            refreshButton.textContent = 'Check now';
-          });
-        });
-      }
-      loadSites(false);
-      setInterval(() => loadSites(false), SITE_REFRESH_MS);
-
-      // The timer's own schedule: a second every tick so the ring drains smoothly,
-      // and a poll well inside a round so the server stays the source of truth.
-      byId('pomodoro-toggle').addEventListener('click', () => {
-        focusAction(focus && focus.running ? 'pause' : 'start');
-      });
-      byId('pomodoro-reset').addEventListener('click', () => focusAction('reset'));
-      byId('pomodoro-skip').addEventListener('click', () => focusAction('skip'));
-
-      // Two clicks rather than a modal: a day's count is worth more than the
-      // annoyance of one stray extra press, and confirm() would block the tick.
-      const clearButton = byId('pomodoro-clear');
-      let clearArmed = null;
-      clearButton.addEventListener('click', () => {
-        if (clearArmed) {
-          window.clearTimeout(clearArmed);
-          clearArmed = null;
-          clearButton.textContent = 'Clear today';
-          focusAction('clear_today');
-          return;
-        }
-        clearButton.textContent = 'Click again to clear';
-        clearArmed = window.setTimeout(() => {
-          clearArmed = null;
-          clearButton.textContent = 'Clear today';
-        }, 4000);
-      });
-      byId('pomodoro-form').addEventListener('submit', (event) => {
-        event.preventDefault();
-        const form = event.target;
-        const values = {};
-        ['work_minutes', 'short_break_minutes', 'long_break_minutes', 'rounds', 'daily_goal']
-          .forEach((name) => { values[name] = form.elements[name].value; });
-        focusAction('settings', values).then((state) => {
-          if (state) {
-            setText('pomodoro-saved', 'Saved. The round in progress was stopped so it can restart at the new length.');
-          }
-        });
-      });
-
-      loadFocus();
-      setInterval(tickFocus, 1000);
-      setInterval(loadFocus, POMODORO_REFRESH_MS);
-    </script>
-  </body>
-</html>
-"""
-
 
 AUTH_ERROR_TEMPLATE = """
 <!doctype html>
@@ -1977,6 +309,76 @@ def session_id():
     return sid
 
 
+# ---------- profiles ----------
+
+# Who is signed in. Each profile has its own vault, git remote and accounts; see
+# profiles.py. Without PROFILES_FILE there is a single profile read from .env.
+PROFILE_SESSION_KEY = "profile"
+_PROFILES = {"all": None}
+_PROFILES_LOCK = threading.Lock()
+
+
+def profiles_path():
+    raw = (os.environ.get("PROFILES_FILE") or "").strip()
+    if not raw:
+        return None
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = Path(os.path.dirname(os.path.abspath(__file__))) / path
+    return path
+
+
+def all_profiles():
+    with _PROFILES_LOCK:
+        if _PROFILES["all"] is None:
+            path = profiles_path()
+            _PROFILES["all"] = load_profiles(path) if path else {DEFAULT_ID: legacy_profile()}
+        return _PROFILES["all"]
+
+
+def reload_profiles():
+    """Forget the loaded profiles and their vaults, so the next request rereads them."""
+    with _PROFILES_LOCK:
+        _PROFILES["all"] = None
+    with _VAULT_LOCK:
+        _VAULTS.clear()
+
+
+def multiple_profiles():
+    return len(all_profiles()) > 1
+
+
+def current_profile():
+    """
+    The profile this browser is signed in as, or None.
+
+    A lone profile with no password needs no sign-in at all, which is the
+    loopback-only local run the dashboard has always supported.
+    """
+    if not has_request_context():
+        return None  # a background thread is nobody in particular
+    profiles = all_profiles()
+    chosen = profiles.get(session.get(PROFILE_SESSION_KEY) or "")
+    if chosen is not None:
+        return chosen
+    if len(profiles) == 1:
+        only = next(iter(profiles.values()))
+        if not only.needs_password():
+            return only
+    return None
+
+
+def profile_setting(key, default=None):
+    """A personal setting (a token, a username) for whoever is signed in."""
+    profile = current_profile()
+    return profile.get(key, default) if profile is not None else default
+
+
+def error_key(provider):
+    profile = current_profile()
+    return (profile.id if profile is not None else None, provider)
+
+
 def credential_entry(create=False):
     """This session's store entry, marked as just used."""
     sid = session_id()
@@ -2082,10 +484,10 @@ def github_integration():
     if auth_disabled("github"):
         return None
     stored = stored_credentials("github")
-    token = stored.get("token") or os.environ.get("GITHUB_TOKEN")
+    token = stored.get("token") or profile_setting("GITHUB_TOKEN")
     if not token:
         return None
-    username = stored.get("username") or os.environ.get("GITHUB_USERNAME")
+    username = stored.get("username") or profile_setting("GITHUB_USERNAME")
     return _integration_for(
         "github",
         GitHubIntegration,
@@ -2101,14 +503,14 @@ def leetcode_integration():
     if auth_disabled("leetcode"):
         return None
     stored = stored_credentials("leetcode")
-    token = stored.get("token") or os.environ.get("LEETCODE_SESSION")
+    token = stored.get("token") or profile_setting("LEETCODE_SESSION")
     if not token:
         return None
     credentials = {
         "session_token": token,
-        "csrftoken": stored.get("csrftoken") or os.environ.get("LEETCODE_CSRF_TOKEN"),
+        "csrftoken": stored.get("csrftoken") or profile_setting("LEETCODE_CSRF_TOKEN"),
     }
-    username = stored.get("username") or os.environ.get("LEETCODE_USERNAME")
+    username = stored.get("username") or profile_setting("LEETCODE_USERNAME")
     if username:
         credentials["username"] = username
     return _integration_for("leetcode", LeetCodeIntegration, token, credentials)
@@ -2129,7 +531,7 @@ def _integration_for(provider, factory, token, credentials=None, settings=None):
     key = (factory, hashlib.sha256(token.encode("utf-8")).hexdigest())
     integration = _INTEGRATIONS.get(key)
     if integration is not None and integration.is_authenticated:
-        _LAST_ERROR.pop(provider, None)
+        _LAST_ERROR.pop(error_key(provider), None)
         return integration
 
     integration = factory(settings=settings)
@@ -2138,10 +540,10 @@ def _integration_for(provider, factory, token, credentials=None, settings=None):
     except INTEGRATION_ERRORS as exc:
         _INTEGRATIONS.pop(key, None)
         log_provider_failure(provider, exc, "authenticate")
-        _LAST_ERROR[provider] = describe_error(exc)
+        _LAST_ERROR[error_key(provider)] = describe_error(exc)
         return None
 
-    _LAST_ERROR.pop(provider, None)
+    _LAST_ERROR.pop(error_key(provider), None)
     _INTEGRATIONS[key] = integration
     prune_integrations()
     return integration
@@ -2196,15 +598,15 @@ def no_credential_reason(provider):
     if auth_disabled(provider):
         return "Disconnected in this browser. Use Connect %s to reconnect." % provider.capitalize()
 
-    last_error = _LAST_ERROR.get(provider)
+    last_error = _LAST_ERROR.get(error_key(provider))
     if last_error:
         return "Connected but the token was rejected: %s" % last_error
 
     if provider == "github":
-        if os.environ.get("GITHUB_TOKEN"):
+        if profile_setting("GITHUB_TOKEN"):
             return "The GITHUB_TOKEN in .env was rejected"
         return "No GitHub token. Use Connect GitHub, or set GITHUB_TOKEN in .env"
-    if os.environ.get("LEETCODE_SESSION"):
+    if profile_setting("LEETCODE_SESSION"):
         return "The LEETCODE_SESSION cookie in .env was rejected or has expired"
     return "No LeetCode session. Use Connect LeetCode, or set LEETCODE_SESSION in .env"
 
@@ -2290,7 +692,7 @@ def fetch_github_data():
 
 
 def fetch_leetcode_data():
-    fallback_username = stored_credentials("leetcode").get("username") or os.environ.get("LEETCODE_USERNAME")
+    fallback_username = stored_credentials("leetcode").get("username") or profile_setting("LEETCODE_USERNAME")
     integration = leetcode_integration()
     if integration is None:
         return leetcode_disconnected(fallback_username, reason=no_credential_reason("leetcode"))
@@ -2382,7 +784,13 @@ def build_dashboard_payload():
 def index():
     # The timer posts back to this app, so the page carries the same per-session
     # token the login form uses.
-    return render_template_string(HTML_TEMPLATE, csrf=csrf_token())
+    profile = current_profile()
+    return render_template(
+        "index.html",
+        csrf=csrf_token(),
+        profile=profile.public(),
+        profiles=[p.public() for p in all_profiles().values()],
+    )
 
 
 @app.route("/api/dashboard")
@@ -2747,7 +1155,318 @@ def logout():
     # next request, so the disconnect is recorded instead of silently undone.
     set_auth_disabled("github", True)
     set_auth_disabled("leetcode", True)
+    # Switching person is signing out and picking someone else on the way back.
+    switch_to = request.values.get("profile")
+    if switch_to in all_profiles():
+        return redirect(url_for("login", profile=switch_to))
     return redirect("/")
+
+
+# ---------- dashboard login ----------
+
+# The dashboard serves the whole notes vault, journal included, so anything
+# beyond loopback should sit behind a password. A single profile without one is
+# open, which is what a local run and the test suite want. With several
+# profiles, a browser always picks who it is first.
+OPEN_PATHS = ("/login", "/healthz")
+
+
+def safe_next(target):
+    """Only follow a redirect back into this app, never to another host."""
+    if target and target.startswith("/") and not target.startswith("//"):
+        return target
+    return "/"
+
+
+@app.before_request
+def require_login():
+    if request.path in OPEN_PATHS or request.path.startswith("/static/"):
+        return None
+    if current_profile() is not None:
+        return None
+    if request.path.startswith("/api/"):
+        return jsonify({"error": "Sign in to the dashboard first."}), 401
+    return redirect(url_for("login", next=request.full_path.rstrip("?")))
+
+
+def render_login(target, chosen=None, error=None, status=200):
+    profiles = all_profiles()
+    return render_template(
+        "login.html",
+        csrf=csrf_token(),
+        next=target,
+        error=error,
+        chosen=chosen.public() if chosen is not None else None,
+        profiles=[p.public() for p in profiles.values()],
+        multiple=len(profiles) > 1,
+    ), status
+
+
+@app.route("/login", methods=["GET", "POST"])
+def login():
+    target = safe_next(request.values.get("next"))
+    profiles = all_profiles()
+    signed_in = session.get(PROFILE_SESSION_KEY) in profiles
+    if signed_in or (current_profile() is not None and not multiple_profiles()):
+        return redirect(target)
+
+    # One person means no picker: it is always them.
+    chosen = profiles.get(request.values.get("profile") or "")
+    if chosen is None and len(profiles) == 1:
+        chosen = next(iter(profiles.values()))
+
+    if request.method == "GET":
+        return render_login(target, chosen)
+
+    if not csrf_valid(request.form.get("csrf_token")):
+        return render_login(target, chosen, "This form expired. Try again.", 400)
+    if chosen is None:
+        return render_login(target, None, "Pick who you are first.", 400)
+    if not chosen.check_password(request.form.get("password")):
+        # A second per wrong guess is nothing to a person and a lot to a script.
+        time.sleep(1)
+        return render_login(target, chosen, "That password is not right.", 401)
+
+    # A fresh session per sign-in: nothing from whoever used this browser
+    # before (their disconnects, their timer, their store id) carries over.
+    forget_pomodoro()
+    forget_credentials()
+    session.clear()
+    session[PROFILE_SESSION_KEY] = chosen.id
+    session.permanent = True
+    return redirect(target)
+
+
+@app.route("/healthz")
+def healthz():
+    return jsonify({"ok": True})
+
+
+# ---------- notes vault ----------
+
+# One vault per profile, each with its own folder, remote and commit author.
+# Built on first use rather than at import, so a missing NOTES_DIR or a slow
+# first clone does not stop the rest of the dashboard from starting. A profile
+# with no vault is stored as None, so it is not retried on every request.
+_VAULTS = {}
+_VAULT_LOCK = threading.Lock()
+
+
+def notes_vault():
+    profile = current_profile()
+    if profile is None:
+        return None
+    with _VAULT_LOCK:
+        if profile.id not in _VAULTS:
+            _VAULTS[profile.id] = Vault.from_env(profile.environ())
+        return _VAULTS[profile.id]
+
+
+class VaultMissing(VaultError):
+    status = 404
+
+
+def require_vault():
+    vault = notes_vault()
+    if vault is None:
+        raise VaultMissing("No notes vault is configured. Set NOTES_DIR in .env to your Obsidian vault and restart.")
+    if not vault.root.is_dir():
+        raise VaultMissing("NOTES_DIR points at %s, which does not exist." % vault.root)
+    return vault
+
+
+@app.errorhandler(VaultError)
+def vault_error(exc):
+    return jsonify({"error": str(exc), "configured": not isinstance(exc, VaultMissing)}), exc.status
+
+
+def vault_body():
+    """The JSON body of a vault write, after checking it came from this page."""
+    if not request.is_json:
+        raise VaultError("Send this as JSON.")
+    body = request.get_json(silent=True) or {}
+    if not csrf_valid(request.headers.get("X-CSRF-Token") or body.get("csrf_token")):
+        raise VaultError("This page expired. Reload and try again.")
+    return body
+
+
+def request_day(value=None):
+    """
+    The day the browser is asking about.
+
+    The page sends its own local date, so "today" follows the person rather
+    than whatever timezone the server or its container happens to run in.
+    """
+    raw = value if value is not None else request.args.get("date")
+    return parse_day(raw) if raw else date.today()
+
+
+def line_number(body):
+    try:
+        return int(body.get("line"))
+    except (TypeError, ValueError):
+        return None
+
+
+@app.route("/api/vault")
+def vault_status():
+    vault = notes_vault()
+    if vault is None:
+        return jsonify({"configured": False})
+    return jsonify({
+        "configured": vault.root.is_dir(),
+        "name": vault.root.name,
+        "daily_dir": vault.daily_dir,
+        "daily_template": vault.daily_template,
+        "tasks_file": vault.tasks_file,
+        "inbox_file": vault.inbox_file,
+        "templates": vault.templates() if vault.root.is_dir() else [],
+        "missing": vault.missing_starters() if vault.root.is_dir() else [],
+        "sync": vault.sync_status(),
+    })
+
+
+@app.route("/api/vault/scaffold", methods=["POST"])
+def vault_scaffold():
+    """Write the starter files a fresh vault is missing, for someone starting from nothing."""
+    vault = require_vault()
+    vault_body()
+    created = vault.scaffold()
+    return jsonify({"created": created, "missing": vault.missing_starters()})
+
+
+@app.route("/api/vault/sync", methods=["POST"])
+def vault_sync():
+    vault = require_vault()
+    vault_body()
+    if vault.sync is None:
+        raise VaultError("Git sync is off. Set NOTES_REPO or NOTES_GIT_SYNC=1 to turn it on.")
+    vault.sync.flush()
+    vault.sync.maybe_pull(force=True)
+    return jsonify(vault.sync_status())
+
+
+@app.route("/api/today")
+def today_api():
+    vault = require_vault()
+    day = request_day()
+    tasks = vault.tasks()
+    now = [l for l in tasks["lists"] if l["title"].lower().startswith("now")]
+    return jsonify({
+        "date": day.isoformat(),
+        "daily": vault.daily(day),
+        "habits": vault.habit_board(day, days=14),
+        "now": now[0] if now else None,
+        "inbox": sum(len(l["tasks"]) for l in tasks["inbox"]),
+        "sync": vault.sync_status(),
+    })
+
+
+@app.route("/api/daily/<day>", methods=["GET", "POST"])
+def daily_api(day):
+    vault = require_vault()
+    when = request_day(day)
+    if request.method == "GET":
+        return jsonify(vault.daily(when))
+    vault_body()
+    return jsonify(vault.create_daily(when))
+
+
+@app.route("/api/daily/<day>/section", methods=["POST"])
+def daily_section_api(day):
+    vault = require_vault()
+    body = vault_body()
+    when = request_day(day)
+    result = vault.set_section(vault.daily_rel(when), str(body.get("title") or ""),
+                               body.get("body"), body.get("base"))
+    return jsonify(result)
+
+
+@app.route("/api/journal")
+def journal_api():
+    return jsonify(require_vault().journal())
+
+
+@app.route("/api/habits")
+def habits_api():
+    vault = require_vault()
+    try:
+        days = int(request.args.get("days") or 30)
+    except ValueError:
+        days = 30
+    return jsonify(vault.habit_board(request_day(), days=days))
+
+
+TASK_ACTIONS = ("add", "toggle", "edit", "delete", "move", "capture")
+
+
+@app.route("/api/tasks", methods=["GET", "POST"])
+def tasks_api():
+    vault = require_vault()
+    if request.method == "GET":
+        return jsonify(vault.tasks())
+
+    body = vault_body()
+    action = body.get("action")
+    source = body.get("source") or "tasks"
+    line = line_number(body)
+    expected = body.get("raw")
+    if action == "capture":
+        vault.capture(body.get("text"))
+    elif action == "add":
+        vault.add_task(source, str(body.get("list") or ""), body.get("text"))
+    elif action == "toggle":
+        vault.toggle(vault.file_for(source), line, expected, bool(body.get("done")))
+    elif action == "edit":
+        vault.edit_task(source, line, expected, body.get("text"))
+    elif action == "delete":
+        vault.delete_task(source, line, expected)
+    elif action == "move":
+        vault.move_task(source, line, expected, body.get("target_source") or "tasks",
+                        str(body.get("list") or ""))
+    else:
+        raise VaultError("Unknown action %r. Use one of: %s." % (action, ", ".join(TASK_ACTIONS)))
+    return jsonify(vault.tasks())
+
+
+@app.route("/api/notes")
+def notes_api():
+    return jsonify({"notes": require_vault().tree()})
+
+
+@app.route("/api/notes/search")
+def notes_search_api():
+    return jsonify({"results": require_vault().search(request.args.get("q"))})
+
+
+@app.route("/api/note", methods=["GET", "PUT", "POST"])
+def note_api():
+    vault = require_vault()
+    if request.method == "GET":
+        return jsonify(vault.read_note(request.args.get("path")))
+    body = vault_body()
+    if request.method == "PUT":
+        return jsonify(vault.save_note(body.get("path"), str(body.get("content") or ""), body.get("version")))
+    content = body.get("content")
+    return jsonify(vault.create_note(body.get("path"), None if content is None else str(content),
+                                     body.get("template") or None)), 201
+
+
+@app.route("/api/note/toggle", methods=["POST"])
+def note_toggle_api():
+    """Tick any checkbox in any note: a habit, or a task in a rendered note."""
+    vault = require_vault()
+    body = vault_body()
+    return jsonify(vault.toggle(body.get("path"), line_number(body), body.get("raw"), bool(body.get("done"))))
+
+
+# A broken profiles file stops the app at start-up, with the reason, rather than
+# on the first request or, worse, with a vault pointed at the wrong person.
+try:
+    all_profiles()
+except ProfileError as _profile_error:
+    print("[error] %s" % _profile_error, file=sys.stderr)
+    raise SystemExit(1)
 
 
 def env_flag(name, default=False):
@@ -2788,8 +1507,31 @@ def main():
             file=sys.stderr,
         )
 
+    open_profiles = [p.name for p in all_profiles().values() if not p.needs_password()]
+    if host not in ("127.0.0.1", "localhost", "::1") and open_profiles:
+        print(
+            "[warning] Serving on %s while %s has no password (DASHBOARD_PASSWORD, "
+            "or password_hash in the profiles file). Anyone who can reach this port "
+            "can read and edit those notes." % (host, ", ".join(open_profiles)),
+            file=sys.stderr,
+        )
+
     app.run(host=host, port=port, debug=debug)
 
 
+def print_password_hash():
+    """`python app.py hash-password`: a password_hash for the profiles file."""
+    import getpass
+
+    first = getpass.getpass("Password: ")
+    if not first or first != getpass.getpass("Again: "):
+        print("The two did not match, or were empty.", file=sys.stderr)
+        sys.exit(1)
+    print(hash_password(first))
+
+
 if __name__ == "__main__":
-    main()
+    if sys.argv[1:] == ["hash-password"]:
+        print_password_hash()
+    else:
+        main()

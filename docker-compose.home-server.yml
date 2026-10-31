@@ -26,6 +26,23 @@
 #      https://github.com/settings/developers
 #   4. Add `dashboard.home { tls internal; reverse_proxy daily-driver:5000 }` to
 #      ../home-server/Caddyfile and `docker compose restart caddy`.
+#   5. Set DASHBOARD_PASSWORD in .env. The dashboard serves your whole notes
+#      vault, journal included.
+#   6. Give it the notes repo to clone and sync, in .env. Either an https URL
+#      with a fine-grained token (Contents: read and write, on the notes repo
+#      only):
+#        NOTES_REPO=https://x-access-token:<token>@github.com/tghimanshu/notes.git
+#      or an ssh URL and a deploy key with write access, mounted below:
+#        NOTES_REPO=git@github.com:tghimanshu/notes.git
+#        NOTES_SSH_KEY=/run/secrets/notes_deploy_key
+#      The first start clones into the daily-driver-notes volume; after that
+#      edits are committed as "Sync: <date>" and pushed, and the remote is
+#      pulled every minute, so Obsidian on the laptop sees the same vault.
+#   7. Optional, for more people (sister, bestie, ...): fill in profiles.json
+#      from profiles.example.json, set PROFILES_FILE=/run/secrets/profiles.json
+#      in .env and uncomment its mount below. Each person gets their own
+#      password, NOTES_DIR under /data and NOTES_REPO with their own token. See
+#      "Profiles under Docker" in the README.
 #
 # Rebuild after changing the app:
 #   cd ../home-server && docker compose up -d --build daily-driver
@@ -66,6 +83,19 @@ services:
       # to Flask's url_for because nothing in the app trusts Caddy's
       # X-Forwarded-Proto, so an auto-generated URL would come out as http.
       GITHUB_REDIRECT_URI: "https://dashboard.home/oauth/github/callback"
+      # The vault's clone lives in the volume below and survives rebuilds.
+      NOTES_DIR: "/data/notes"
+
+    volumes:
+      - daily-driver-notes:/data
+      # Profiles, for more than one person: cp profiles.example.json
+      # profiles.json, fill it in, set PROFILES_FILE=/run/secrets/profiles.json
+      # in .env and uncomment this. Give each person a NOTES_DIR under /data
+      # (/data/notes-sister, ...) so their clone lives in the volume too.
+      # Create the file before uncommenting, or Docker mounts an empty folder.
+      # - ./profiles.json:/run/secrets/profiles.json:ro
+      # For an ssh remote, uncomment and point at the deploy key's private half.
+      # - ./secrets/notes_deploy_key:/run/secrets/notes_deploy_key:ro
 
     # No `networks:` on purpose either. An included service with no network of
     # its own joins the including project's default network, which is the one
@@ -73,10 +103,10 @@ services:
 
     restart: unless-stopped
 
-    # Everything this process holds is in memory, so there is nothing to
-    # persist and nowhere it needs to write. A read-only root filesystem means a
-    # stolen token cannot be written to disk even if the process is compromised.
-    # The cost is that a restart drops every browser login.
+    # Tokens live in memory, and the only writable places are /tmp and the
+    # notes volume. A read-only root filesystem means a stolen token cannot be
+    # written to disk even if the process is compromised. The cost is that a
+    # restart drops every browser login.
     read_only: true
     tmpfs:
       - /tmp:size=16m
@@ -90,11 +120,14 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request as u, sys; sys.exit(0 if u.urlopen('http://127.0.0.1:5000/api/auth/status', timeout=4).status == 200 else 1)"
+        - "import urllib.request as u, sys; sys.exit(0 if u.urlopen('http://127.0.0.1:5000/healthz', timeout=4).status == 200 else 1)"
       interval: 30s
       timeout: 5s
       retries: 3
       start_period: 10s
+
+volumes:
+  daily-driver-notes:
 
 # The test suite stays in docker-compose.yml rather than here. It mounts the
 # working tree and needs a project of its own; running it from the home server

@@ -1,30 +1,150 @@
 # Daily Driver
 
-This is a project to create a daily driver dashboard.
-It uses integrations to work with various services that tailor to your needs.
-It allows you the customizability to make it your own and make it fit your needs.
-From tracking your fitness goals, leetcode progress, github contributions, to
-calendar events, tasks, and more, this dashboard is designed to be your sole
-place to bring all your information together and make it easily accessible.
+One screen for the day: your journal, habits, tasks and notes, next to a focus
+timer and the signals you keep an eye on (GitHub, LeetCode, your self-hosted
+sites). It is a front end for the Obsidian vault you already keep, not a
+second place to keep things: every tick, task and sentence lands in the same
+markdown files Obsidian opens, and git keeps a remote copy in step.
 
-## Features
+## Pages
 
-- **Customizable Dashboard**: Tailor the dashboard to your preferences with
-  widgets and integrations that suit your needs.
-- **Integration with Services**: Connect with various services
-- **Themes**: Choose from a variety of themes to personalize the look and feel
-  of your dashboard.
-- **Responsive Design**: Access your dashboard from any device, whether as
-  a website or a PWA (Progressive Web App).
-- **Real-time Updates**: Get real-time updates from your connected services.
-- **Task Management**: Keep track of your tasks and to-dos in one place.
-- **Focus Timer**: A pomodoro timer with your own round and break lengths.
-- **Keyboard Friendly**: To all our keyboard warriors, navigate and interact with your dashboard using keyboard shortcuts for a seamless experience.
+| Page | What it is | Where it lives in the vault |
+|---|---|---|
+| **Today** | The day's journal entry, habit checkboxes with streaks, the *Now* list, focus, and a tile row of the day's numbers | `10-daily/<today>.md`, `tasks.md` |
+| **Tasks** | *Inbox / Now / Next / Later* as a board. Drag between lists, tick, edit, delete | `tasks.md`, `00-Inbox/00-Inbox.md` |
+| **Journal** | Every daily note, a year-long consistency heatmap, any day open for writing | `10-daily/` |
+| **Habits** | The streak board, 14 / 30 / 90 days, built from the daily checkboxes | the `Habits` (or older `Daily Routine`) heading of each daily note |
+| **Notes** | Browse, search and edit the whole vault. Wikilinks work, checkboxes tick, backlinks are listed | everything else |
+| **Focus** | Pomodoro that survives reloads and closed tabs | in memory |
+| **Coding** | GitHub activity and LeetCode progress | the APIs |
+| **Servers** | Uptime of your self-hosted sites | `SELF_HOSTED_SITES` |
 
-## Current Integrations
-- **GitHub**: Track your contributions, streaks and repositories.
-- **LeetCode**: Monitor your coding progress and recent activity.
-- **Self-hosted sites**: Watch the uptime of anything you host yourself.
+<kbd>⌘K</kbd> opens the command palette: jump to a page or any note, search
+note text, start the timer, or type `> call the bank` to add a task to *Now*
+and `+ idea` to drop something in the inbox. <kbd>?</kbd> lists every
+shortcut (`g t` Today, `g k` Tasks, `n` new task, `i` capture, `e` edit the
+open note, <kbd>⌘S</kbd> save). Light and dark follow the system, and `t`
+flips them. `[` (or the button beside the logo) collapses the sidebar to an
+icon rail, which each browser remembers. Your name at the bottom of the sidebar
+opens the account menu: switch profile, or sign out.
+
+Several people can share one dashboard, each with their own notes, GitHub repo
+and accounts. See [Profiles](#profiles-one-dashboard-several-people).
+
+## Your notes vault
+
+Set `NOTES_DIR` to the vault and that is the whole setup. The daily-note
+folder and template are read from the vault's own
+`.obsidian/daily-notes.json`, and the habits are whatever checkboxes sit under
+the template's *Habits* heading. Add a `- [ ] 🏃 Run` line there and it is
+tracked from the next daily note on. The emoji is the join key, as on the
+vault's own `habits.md`; notes from before the emoji template are matched by
+label instead, so their streaks still count.
+
+Nothing is parsed into a model and written back. An edit changes only the line
+or section it is about and the rest of the file comes back byte for byte,
+trailing spaces included, so Obsidian and the dashboard can work on the same
+file. Each edit says which line it was made against and what that line said.
+If the file has moved underneath it, the line is found again by its text, and
+if that is ambiguous or the text changed, the edit is refused with a 409
+rather than landing on the wrong task. A whole-note save is checked against
+the version that was opened, and a journal section against the text the
+editor started from, so ticking a habit does not block saving the entry.
+
+Creating a daily note fills `{{date}}` with that note's date, not today's, so
+a note made the evening before is headed with the right day.
+
+### Remote deployment and git
+
+On a server, give the dashboard the repo instead of a folder:
+
+```sh
+NOTES_DIR=/data/notes
+NOTES_REPO=https://x-access-token:<token>@github.com/you/notes.git
+```
+
+An empty `NOTES_DIR` is cloned on first start. The remote is pulled every
+minute, and edits are committed as `Sync: 30 October, 2026` (the same message
+the Obsidian git plugin writes) and pushed once they have been quiet for 20
+seconds, so typing does not make a commit per keystroke. A pull that conflicts
+is aborted rather than left half-rebased, and the failure shows in the sidebar.
+Click the sync status there to sync on demand. The token never appears in the
+API or the UI.
+
+Use a fine-grained token limited to the notes repo with *Contents: read and
+write*, or an ssh remote with a deploy key in `NOTES_SSH_KEY`. The key is copied
+to a private 0600 file before ssh sees it, so a mounted key with the host's
+owner and mode still works.
+
+Leave sync off on the laptop where Obsidian's git plugin already syncs the
+same folder (`NOTES_REPO` unset, which is the default), so the two never race.
+
+### Signing in
+
+`DASHBOARD_PASSWORD` puts the whole dashboard behind a login, which you want
+anywhere other than loopback because it serves your journal. Pages redirect to
+`/login`, the API answers 401, and `/healthz` stays open for health checks.
+Sessions last 30 days. Unset, the dashboard is open, and the dev server warns
+if it is also listening beyond loopback. With a profiles file (below), each
+person's own password replaces `DASHBOARD_PASSWORD`, which is then ignored.
+
+### Profiles: one dashboard, several people
+
+Set `PROFILES_FILE` to a JSON file (start from `profiles.example.json`) and the
+login page becomes a "who's driving?" picker. Each person gets their own:
+
+- **password** (`password_hash`, from `make hash-password`; leave it out only
+  for a profile on a loopback-only run, since the server warns otherwise)
+- **notes vault** (`NOTES_DIR`), which must be a different folder per person
+- **git remote** (`NOTES_REPO`) and **commit author** (`NOTES_GIT_NAME`,
+  `NOTES_GIT_EMAIL`)
+- **GitHub and LeetCode accounts** (`GITHUB_TOKEN`, `GITHUB_USERNAME`,
+  `LEETCODE_*`, or "Connect GitHub" while signed in as them)
+
+The keys under `env` are the same names as `.env`. Personal ones never fall
+back to `.env`, so your `GITHUB_TOKEN` or `NOTES_REPO` can never become your
+sister's. Shared ones (the GitHub OAuth app, pull interval, sites to watch)
+still come from `.env`. A value like `"$SISTER_NOTES_REPO"` reads that variable
+from `.env`, so tokens can stay out of the profiles file. Your own profile can
+point at what you already have, `"NOTES_REPO": "$NOTES_REPO"`, which is what
+`profiles.example.json` does.
+
+Setting it up:
+
+```sh
+cp profiles.example.json profiles.json   # gitignored
+make hash-password                       # once per person, paste into password_hash
+echo 'PROFILES_FILE=profiles.json' >> .env
+```
+
+Then restart: the file is read once at start-up, and a mistake in it (two
+people sharing a notes folder, a password that is not a hash, broken JSON) stops
+the app with a message saying which profile is wrong, rather than starting with
+one person's vault pointed at another's notes. Under Docker, see
+[the profiles notes there](#profiles-under-docker).
+
+**How each person's notes reach their own GitHub.** Every profile has its own
+clone of its own repo, so the sync described above runs once per person:
+
+1. They create a private `notes` repo on *their* GitHub account. It can be empty.
+2. They make a fine-grained token at github.com/settings/personal-access-tokens:
+   *Only select repositories* → that notes repo, *Contents: Read and write*.
+3. That goes in their profile as
+   `NOTES_REPO=https://x-access-token:<their token>@github.com/<them>/notes.git`
+   (or `$THEIR_NOTES_REPO` pointing into `.env`).
+4. `NOTES_GIT_EMAIL` set to an email verified on their GitHub account makes the
+   `Sync: <date>` commits show as theirs, and count on their contribution graph.
+
+On first sign-in their empty repo is cloned, and a banner offers to create a
+starter `tasks.md`, inbox and daily template. After that, everything they do is
+committed and pushed to their repo with their token, and nobody else's. If they
+also use Obsidian, they clone the same repo with the Obsidian git plugin and the
+two stay in step. Without a profiles file, nothing changes: one profile, read
+from `.env` (set `PROFILE_NAME` and `PROFILE_EMOJI` there to be greeted by name).
+
+Things that stay shared or per browser: the Servers page is everyone's, the
+focus timer belongs to the browser rather than the person, and signing in as
+someone else in the same browser signs the previous person out first.
 
 ## Monitoring your own sites
 
@@ -106,7 +226,9 @@ Werkzeug debugger is a remote shell for anyone who can reach it. `HOST` and
 `FLASK_DEBUG` in `.env` change that, and setting `FLASK_DEBUG=1` alongside a
 non-loopback `HOST` prints a warning.
 
-`python -m unittest test_dashboard` runs the test suite.
+`make test` (or `python -m unittest test_dashboard test_vault test_profiles`)
+runs the test suite, including git sync against a throwaway bare repository.
+`make check` compiles the Python and syntax-checks every script.
 
 ## Running it with Docker
 
@@ -189,11 +311,47 @@ correctness requirement, not a default. The same applies to `docker compose up
 --scale daily-driver=2`, which will look like it works and then fail login.
 
 **It is locked down, because it holds tokens.** Non-root, `cap_drop: ALL`,
-`no-new-privileges`, and a read-only root filesystem, since there is no state
-to write.
+`no-new-privileges`, and a read-only root filesystem. The only writable places
+are `/tmp` and the notes volume.
+
+**The notes live in a volume.** The home server compose file keeps the vault's
+clone in the `daily-driver-notes` volume, so a rebuild does not re-clone it.
+The standalone compose file instead mounts your vault from this Mac
+(`NOTES_HOST_DIR`, default `~/personal/notes`) with git sync off, since
+Obsidian's git plugin already syncs that folder.
 
 A container restart still drops browser logins, exactly like restarting the
 server locally, because the credential store is in memory.
+
+### Profiles under Docker
+
+The container's root filesystem is read-only, so the profiles file is mounted
+in and every person's notes have to live somewhere writable.
+
+**Home server stack.** Everyone's clone goes in the `daily-driver-notes` volume:
+
+1. Fill in `profiles.json` here. Keep your own `NOTES_DIR` as `/data/notes` so
+   your existing clone is reused, and give everyone else their own folder under
+   `/data` (`/data/notes-sister`, `/data/notes-bestie`).
+2. Put their `NOTES_REPO` URLs (with their tokens) in `.env`, referenced from
+   the profiles file as `"$SISTER_NOTES_REPO"`.
+3. Set `PROFILES_FILE=/run/secrets/profiles.json` in `.env`, and uncomment the
+   `profiles.json` mount in `docker-compose.home-server.yml`. Create the file
+   before uncommenting, or Docker mounts an empty folder in its place.
+4. `docker compose up -d --build daily-driver`. Each person's repo is cloned
+   the first time they sign in.
+
+**On its own.** `docker-compose.yml` mounts only your vault, from this Mac.
+Profiles work there too, with the commented `profiles.json` mount and
+`daily-driver-people` volume in that file uncommented. Two differences from the
+home server:
+
+- Sync is a personal setting, so the file's `NOTES_GIT_SYNC: "0"` does not
+  reach profiles. In your own profile set `"NOTES_GIT_SYNC": "0"` and leave
+  `NOTES_REPO` out, because Obsidian's git plugin already syncs that folder and
+  the two would race.
+- Everyone else's `NOTES_DIR` goes under `/data/people` (`/data/people/sister`),
+  the only other writable place in the container.
 
 ### About your credentials
 
@@ -207,9 +365,9 @@ python -c "import secrets; print(secrets.token_hex(32))"
 Access tokens are never sent to the browser. The session cookie holds nothing
 but a random id that points at an in-process store, so a token is not readable
 by anything that can see the cookie. The tradeoff is that the store is not
-persisted: restarting the server disconnects every browser, and `.env`
-credentials have to be re-entered or reconnected once. Stale sessions are
-evicted after 30 days.
+persisted: restarting the server disconnects every browser, and accounts
+connected with the buttons have to be reconnected once. Tokens in `.env` or in
+a profile survive restarts. Stale sessions are evicted after 30 days.
 
 ## Connecting an account
 
@@ -235,6 +393,11 @@ it into *Connect LeetCode*. The cookie expires every few weeks, so expect to
 reconnect now and then. `LEETCODE_SESSION` in `.env` does the same thing
 without a browser.
 
-*Disconnect accounts* clears both. Credentials in `.env` apply to every session,
-so a disconnect is remembered per browser rather than being undone on the next
-page load.
+With profiles, everyone connects their own accounts while signed in as
+themselves. The GitHub OAuth app is shared (one `GITHUB_CLIENT_ID` for the whole
+dashboard), but each person authorizes it with their own GitHub login, so the
+token belongs to them. Tokens set in a profile apply only to that person.
+
+*Sign out* in the account menu clears both. Credentials in `.env` apply to every
+session, so a disconnect is remembered per browser rather than being undone on
+the next page load.

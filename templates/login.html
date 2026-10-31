@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="dark light" />
+    <title>Sign in · Daily Driver</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/app.css') }}" />
+    <script>
+      try {
+        const theme = localStorage.getItem('dd-theme');
+        if (theme === 'light' || theme === 'dark') document.documentElement.dataset.theme = theme;
+      } catch (error) { /* storage blocked: follow the OS */ }
+    </script>
+  </head>
+  <body class="login-page">
+    {% if multiple and not chosen %}
+    <main class="login-card picker">
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+      </span>
+      <h1>Who’s driving today?</h1>
+      <p class="muted">Everyone gets their own notes, habits and accounts.</p>
+      {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+      <div class="profile-grid">
+        {% for p in profiles %}
+        <a class="profile-card" style="--avatar: {{ p.color }}" href="{{ url_for('login', profile=p.id, next=next) }}">
+          <span class="persona xl" aria-hidden="true">{{ p.emoji or p.initial }}</span>
+          <span class="profile-card-name">{{ p.name }}</span>
+          {% if p.locked %}<span class="profile-card-lock">Password</span>{% endif %}
+        </a>
+        {% endfor %}
+      </div>
+    </main>
+    {% else %}
+    <main class="login-card">
+      {% if multiple %}
+      <span class="persona xl" style="--avatar: {{ chosen.color }}" aria-hidden="true">{{ chosen.emoji or chosen.initial }}</span>
+      <h1>Hi, {{ chosen.name }}</h1>
+      {% else %}
+      <span class="brand-mark" aria-hidden="true">
+        <svg viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5" /></svg>
+      </span>
+      <h1>Daily Driver</h1>
+      {% endif %}
+      <p class="muted">{% if chosen.locked %}Your notes are behind this door.{% else %}No password on this profile.{% endif %}</p>
+      {% if error %}<p class="form-error" role="alert">{{ error }}</p>{% endif %}
+      <form method="post" action="{{ url_for('login') }}">
+        <input type="hidden" name="csrf_token" value="{{ csrf }}" />
+        <input type="hidden" name="next" value="{{ next }}" />
+        <input type="hidden" name="profile" value="{{ chosen.id }}" />
+        {% if chosen.locked %}
+        <label class="field-label" for="password">Password</label>
+        <input class="input" id="password" name="password" type="password" autocomplete="current-password" autofocus required />
+        {% endif %}
+        <button class="btn primary block" type="submit">{% if chosen.locked %}Sign in{% else %}Continue as {{ chosen.name }}{% endif %}</button>
+      </form>
+      {% if multiple %}
+      <a class="switch-link" href="{{ url_for('login', next=next) }}">Not {{ chosen.name }}? Pick someone else</a>
+      {% endif %}
+    </main>
+    {% endif %}
+  </body>
+</html>

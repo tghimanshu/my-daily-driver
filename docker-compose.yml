@@ -21,6 +21,10 @@
 #   hand once:
 #     docker network create home-server_default
 #
+#   Notes: your vault on this Mac is mounted straight in, and Obsidian's git
+#   plugin keeps syncing it as before, so the dashboard's own git sync stays
+#   off here. Point NOTES_HOST_DIR in .env elsewhere if the vault moves.
+#
 #   Or skip all of this and run it as part of the stack instead, which is the
 #   normal way to use it:
 #     cd ../home-server && docker compose up -d --build daily-driver
@@ -46,14 +50,26 @@ services:
       HOST: "0.0.0.0"
       PORT: "5000"
       TZ: "Asia/Kolkata"
+      NOTES_DIR: "/data/notes"
+      NOTES_GIT_SYNC: "0"
+
+    volumes:
+      - ${NOTES_HOST_DIR:-${HOME}/personal/notes}:/data/notes
+      # Profiles, for more than one person: create profiles.json, set
+      # PROFILES_FILE=/run/secrets/profiles.json in .env, and uncomment both
+      # lines. Other people's notes go under /data/people/<name>. Sync is per
+      # person, so NOTES_GIT_SYNC below does not reach profiles: set
+      # "NOTES_GIT_SYNC": "0" in your own, since Obsidian syncs your vault.
+      # - ./profiles.json:/run/secrets/profiles.json:ro
+      # - daily-driver-people:/data/people
 
     networks:
       - self-hosted
 
     restart: unless-stopped
 
-    # State is in memory, so there is nothing to persist. A read-only root
-    # filesystem means a token cannot be written to disk even if this process
+    # Tokens are in memory and the only writable place besides /tmp is the
+    # vault mount, so a token cannot be written to disk even if this process
     # is ever compromised.
     read_only: true
     tmpfs:
@@ -68,7 +84,7 @@ services:
         - CMD
         - python
         - -c
-        - "import urllib.request as u, sys; sys.exit(0 if u.urlopen('http://127.0.0.1:5000/api/auth/status', timeout=4).status == 200 else 1)"
+        - "import urllib.request as u, sys; sys.exit(0 if u.urlopen('http://127.0.0.1:5000/healthz', timeout=4).status == 200 else 1)"
       interval: 30s
       timeout: 5s
       retries: 3
@@ -84,13 +100,17 @@ services:
     working_dir: /src
     volumes:
       - .:/src
-    command: ["python", "-m", "unittest", "test_dashboard"]
+    command: ["python", "-m", "unittest", "test_dashboard", "test_vault", "test_profiles"]
     environment:
       TZ: "Asia/Kolkata"
     # The suite mocks every request, so it needs no network at all. Saying so
     # explicitly also stops compose from creating a default network for this
     # project that nothing else would use.
     network_mode: none
+
+volumes:
+  # Only used once the profiles lines above are uncommented.
+  daily-driver-people:
 
 networks:
   self-hosted:
