@@ -1,4 +1,5 @@
-// Servers: uptime of the self-hosted sites in SELF_HOSTED_SITES. Status is a
+// Servers: uptime of the self-hosted sites in SELF_HOSTED_SITES, each linked
+// (via its open link when it has one) so this page doubles as the homelab start page. Status is a
 // reserved color and always comes with an icon and words.
 
 import { h, plural, reportError, fill } from '../lib.js';
@@ -40,7 +41,7 @@ export default {
         return h('div', { class: 'site ' + (site.up ? 'up' : 'down'), role: 'listitem' },
           statusIcon(kind),
           h('span', { class: 'name' }, site.name || site.url),
-          h('a', { class: 'target', href: site.url, target: '_blank', rel: 'noopener' }, site.url.replace(/^https?:\/\//, '')),
+          h('a', { class: 'target', href: site.link || site.url, target: '_blank', rel: 'noopener' }, (site.link || site.url).replace(/^https?:\/\//, '')),
           h('span', { class: 'detail' }, site.up ? (slow ? 'Slow response' : 'Operational') : (site.detail || 'Unreachable')),
           h('span', { class: 'latency' }, site.latency_ms == null ? '–' : site.latency_ms + ' ms'));
       })));

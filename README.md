@@ -156,6 +156,14 @@ label:
 SELF_HOSTED_SITES=blog=https://blog.example.com,immich=http://10.0.0.4:2283,vault=https://vault.example.com|healthy
 ```
 
+To check one address but link to another, write `check>open`. Under the home
+server stack that means checking a container by name and linking to its Caddy
+name, so the Servers page doubles as the start page for the whole homelab:
+
+```sh
+SELF_HOSTED_SITES=tools=http://it-tools>https://tools.home,bookmarks=http://karakeep:3000>https://bookmarks.home
+```
+
 Any 2xx or 3xx counts as up. Append `|keyword` to also require a string in the
 response body, which catches a service that answers `200` while actually
 broken, such as a reverse proxy serving its own error page. Checks run

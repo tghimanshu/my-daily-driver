@@ -20,6 +20,11 @@ class SiteStatus:
 
         SELF_HOSTED_SITES=blog=https://blog.example.com,immich=http://10.0.0.4:2283|/login
 
+    ``check_url>open_url`` checks one address but links to another, for
+    containers probed by service name but opened through the reverse proxy:
+
+        SELF_HOSTED_SITES=tools=http://it-tools>https://tools.home
+
     A bare url is allowed, in which case the host becomes the label.
     """
 
@@ -66,19 +71,27 @@ class SiteStatus:
                 label = ""
 
             url, _, keyword = target.partition("|")
-            url = url.strip()
+            url, _, link = url.partition(">")
+            url = self._normalise(url)
+            link = self._normalise(link)
             keyword = keyword.strip()
 
             if not url:
                 continue
-            if not url.startswith(("http://", "https://")):
-                url = "https://" + url.lstrip("/")
 
             if not label:
-                label = self._label_for(url)
+                label = self._label_for(link or url)
 
-            sites.append({"name": label, "url": url, "keyword": keyword})
+            sites.append({"name": label, "url": url, "link": link or url, "keyword": keyword})
         return sites
+
+    @staticmethod
+    def _normalise(url):
+        """Strip and default to https; empty stays empty."""
+        url = url.strip()
+        if url and not url.startswith(("http://", "https://")):
+            url = "https://" + url.lstrip("/")
+        return url
 
     @staticmethod
     def _label_for(url):
@@ -99,6 +112,7 @@ class SiteStatus:
         result = {
             "name": site.get("name") or self._label_for(site.get("url", "")),
             "url": site.get("url", ""),
+            "link": site.get("link") or site.get("url", ""),
             "up": False,
             "status_code": None,
             "latency_ms": None,

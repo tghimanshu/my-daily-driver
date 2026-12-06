@@ -913,6 +913,27 @@ class SiteConfigTests(unittest.TestCase):
     def test_port_in_the_url_survives(self):
         self.assertEqual(self.checker.parse('immich=http://10.0.0.4:2283')[0]['name'], 'immich')
 
+    def test_open_link_defaults_to_the_checked_url(self):
+        site = self.checker.parse('blog=https://blog.example.com')[0]
+        self.assertEqual(site['link'], 'https://blog.example.com')
+
+    def test_check_url_and_open_link_are_split(self):
+        site = self.checker.parse('tools=http://it-tools>https://tools.home|IT Tools')[0]
+        self.assertEqual(site['url'], 'http://it-tools')
+        self.assertEqual(site['link'], 'https://tools.home')
+        self.assertEqual(site['keyword'], 'IT Tools')
+
+    def test_unnamed_entry_is_labelled_by_its_open_link(self):
+        site = self.checker.parse('http://it-tools>tools.home')[0]
+        self.assertEqual(site['name'], 'tools.home')
+        self.assertEqual(site['link'], 'https://tools.home')
+
+    def test_check_result_carries_the_open_link(self):
+        site = {'name': 'tools', 'url': 'http://127.0.0.1:9', 'link': 'https://tools.home', 'keyword': ''}
+        result = app_module.SiteStatus(timeout=0.5).check(site)
+        self.assertEqual(result['link'], 'https://tools.home')
+        self.assertEqual(result['url'], 'http://127.0.0.1:9')
+
     def test_junk_entries_are_skipped_not_fatal(self):
         sites = self.checker.parse('blog=https://a.example.com, ,=,=,nonsense=,ok=https://b.example.com')
         self.assertEqual([s['name'] for s in sites], ['blog', 'ok'])
